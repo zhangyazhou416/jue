@@ -1,0 +1,8 @@
+{
+    "files.associations": {
+        "*.cu": "cpp",
+        "ContainerFile.cpp": "cpp",
+        "ContainerFile.h": "cpp",
+        "ipcutil.h": "c"
+    }
+}
