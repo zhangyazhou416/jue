@@ -24,6 +24,7 @@ extern "C" {
 
     int ipc_zero_buffer_cuda (void * devPtr, size_t nbytes);
 
+    int ipc_set_cuda_device(int device_id);
 #ifdef __cplusplus
 	   }
 #endif

@@ -501,11 +501,9 @@ int ipcbuf_unlock_write(ipcbuf_t *id)
     return 0;
 }
 
-
-
 int ipcbuf_disable_sod(ipcbuf_t* id)
 {
-    if (!ipcbuf_is_wchange(id)) {
+    if (id->state != IPCBUF_WCHANGE) {
         fprintf (stderr, "ipcbuf_disable_sod: not able to change writing state\n");
         return -1;
     }
@@ -518,7 +516,7 @@ int ipcbuf_disable_sod(ipcbuf_t* id)
 
 int ipcbuf_enable_eod(ipcbuf_t* id)
 {
-    if (!ipcbuf_is_writing(id)) {
+    if (id->state != IPCBUF_WRITING) {
         fprintf (stderr, "ipcbuf_enable_eod: not writing\n");
         return -1;
     }
@@ -1318,6 +1316,58 @@ int ipcbuf_eod (ipcbuf_t* id)
     }
 
     return (id->state == IPCBUF_RSTOP) || (id->state == IPCBUF_VSTOP);
+}
+
+uint64_t ipcbuf_get_nbufs (ipcbuf_t* id)
+{
+    return id->sync->nbufs;
+}
+
+uint64_t ipcbuf_get_bufsz (ipcbuf_t* id)
+{
+    return id->sync->bufsz;
+}
+
+uint64_t ipcbuf_tell (ipcbuf_t* id, uint64_t bufnum)
+{
+    ipcsync_t* sync = id->sync;
+
+#ifdef _DEBUG
+    fprintf (stderr,
+           "ipcbuf_tell: bufnum=%lu xfer=%lu, s_buf=%lu s_byte=%lu\n",
+           bufnum, id->xfer, sync->s_buf[id->xfer], sync->s_byte[id->xfer]);
+#endif
+
+    if (bufnum <= sync->s_buf[id->xfer])
+        return 0;
+
+    bufnum -= sync->s_buf[id->xfer];
+
+    return bufnum*sync->bufsz - sync->s_byte[id->xfer];
+}
+
+int64_t ipcbuf_tell_write (ipcbuf_t* id)
+{
+    if (ipcbuf_eod (id))
+        return -1;
+
+    if (!ipcbuf_is_writer (id))
+        return -1;
+
+    return ipcbuf_tell (id, id->sync->w_buf_curr);
+}
+
+int64_t ipcbuf_tell_read (ipcbuf_t* id)
+{
+    if (ipcbuf_eod (id))
+        return -1;
+
+    if (id->state == IPCBUF_READING)
+        return ipcbuf_tell (id, id->sync->r_bufs[id->iread]);
+    else if (id->state == IPCBUF_VIEWING)
+        return ipcbuf_tell (id, id->viewbuf);
+    else
+        return 0;
 }
 
 const char * ipcbuf_get_state_name(int state)

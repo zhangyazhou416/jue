@@ -1,5 +1,6 @@
 set(libbuffer_src
     ipcbuf.c
+    ipcio.c
     ipcutil.c
 )
 

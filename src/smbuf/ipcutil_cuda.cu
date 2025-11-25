@@ -1,4 +1,4 @@
-#include "ipcutil_cuda.h"
+#include "smbuf/ipcutil_cuda.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,5 +153,27 @@ int ipc_zero_buffer_cuda (void * devPtr, size_t nbytes)
         return -1;
     }
 
+    return 0;
+}
+
+int ipc_set_cuda_device(int device_id)
+{
+    cudaError_t err;
+    if (device_id >= 0) {
+#ifdef _DEBUG
+        fprintf (stderr, "ipc_set_cuda_device: cudaSetDevice(%d)\n", device_id);
+#endif
+        err = cudaSetDevice (device_id);
+        if (err != cudaSuccess) {
+            fprintf (stderr, "ipc_set_cuda_device: cudaSetDevice failed %s\n",
+                    cudaGetErrorString(err));
+            return -1;
+        }
+    }
+    else {
+#ifdef _DEBUG
+        fprintf (stderr, "ipc_set_cuda_device: device_id=%d\n", device_id);
+#endif
+    }
     return 0;
 }

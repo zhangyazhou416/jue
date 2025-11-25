@@ -1,0 +1,75 @@
+#ifndef __AsciiHeader_h
+#define __AsciiHeader_h
+
+#include <stdint.h>
+
+#define DEFAULT_HEADER_SIZE 4096
+
+namespace jue {
+
+class AsciiHeader
+{
+public:
+    AsciiHeader();
+
+    AsciiHeader(uint32_t header_size);
+
+    AsciiHeader(const AsciiHeader& obj);
+
+    ~AsciiHeader();
+
+    void clone(const AsciiHeader& obj);
+
+    char* raw() const { return header; }
+
+    void resize(uint32_t new_size);
+
+    uint32_t get_header_size() const;
+
+    uint32_t get_header_length() const;
+
+    void reset() { header[0] = '\0'; }
+
+    void load_from_file(const char* filename);
+
+    void load_from_str(const char* header_str);
+
+    void append_from_str(const char* header_str);
+
+    int get(const char* keyword, const char* format, ...);
+
+    int get(const char* keyword, const char* format, ...) const;
+
+    int set(const char* keyword, const char* code, ...);
+
+    int del(const char* keyword);
+
+    static int header_get(const char* hdr, const char* keyword, const char* format, ...);
+
+    static char* header_find(const char* hdr, const char* keyword);
+
+    static uint64_t get_size(char* filename);
+
+    static uint64_t get_size_fd(int fd);
+
+    static long fileread(const char* filename, char* buffer, unsigned bufsz);
+
+    static long filesize(const char* filename);
+
+    static long header_read(const char* filename, char* buffer, unsigned bufsz);
+
+    static const char* whitespace;
+
+private:
+    char* header;
+
+    uint32_t header_size;
+
+    char* find(const char* keyword);
+
+    char* find(const char* keyword) const;
+};
+
+} // namespace jue 
+
+#endif

@@ -32,8 +32,7 @@ extern "C" {
 typedef struct {
 
     key_t semkey_connect;              /* semaphore key for connecting to shared memory */
-    key_t semkey_data[IPCBUF_READERS]; /* semaphore keys for reading/writing shared memory
-                                        */
+    key_t semkey_data[IPCBUF_READERS]; /* semaphore keys for reading/writing shared memory */
 
     uint64_t nbufs; /* the number of buffers in the ring */
     uint64_t bufsz; /* the size of the buffers in the ring */
@@ -93,10 +92,7 @@ typedef struct {
 
 } ipcbuf_t;
 
-#define IPCBUF_INIT                                 \
-    {                                               \
-        0, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1 \
-    }
+#define IPCBUF_INIT { 0, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1 }
 
 /* ////////////////////////////////////////////////////////////////////
 

@@ -3,6 +3,7 @@
         "*.cu": "cpp",
         "ContainerFile.cpp": "cpp",
         "ContainerFile.h": "cpp",
-        "ipcutil.h": "c"
+        "ipcutil.h": "c",
+        "ipcio.h": "c"
     }
 }
