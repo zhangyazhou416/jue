@@ -803,20 +803,88 @@ int ipcio_close_block_read (ipcio_t *ipc, uint64_t bytes)
     return 0;
 }
 
-// uint64_t ipcio_tell (ipcio_t* ipc)
-// {
-//     int64_t current = -1;
+uint64_t ipcio_tell (ipcio_t* ipc)
+{
+    int64_t current = -1;
 
-//     if (ipc -> rdwrt == 'R' || ipc -> rdwrt == 'r')
-//         current = ipcbuf_tell_read((ipcbuf_t*)ipc);
-//     else if (ipc -> rdwrt == 'W' || ipc -> rdwrt == 'w')
-//         current = ipcbuf_tell_write((ipcbuf_t*)ipc);
+    if (ipc -> rdwrt == 'R' || ipc -> rdwrt == 'r')
+        current = ipcbuf_tell_read((ipcbuf_t*)ipc);
+    else if (ipc -> rdwrt == 'W' || ipc -> rdwrt == 'w')
+        current = ipcbuf_tell_write((ipcbuf_t*)ipc);
 
-//     if (current < 0) {
-//         fprintf (stderr, "ipcio_tell: failed ipcbuf_tell mode=%c current=%lu\n", 
-//             ipc->rdwrt, current);
-//         return 0;
-//     }
+    if (current < 0) {
+        fprintf (stderr, "ipcio_tell: failed ipcbuf_tell mode=%c current=%lu\n", 
+            ipc->rdwrt, current);
+        return 0;
+    }
 
-//     return current;
-// }
+    return current;
+}
+
+int64_t ipcio_seek (ipcio_t* ipc, int64_t offset, int whence)
+{
+    /* the absolute value of the offset */
+    uint64_t current = ipcio_tell (ipc);
+
+#ifdef _DEBUG
+    fprintf (stderr, "ipcio_seek: offset=%lu tell=%lu\n",
+           offset, current);
+#endif
+
+    if (whence == SEEK_CUR)
+        offset += ipcio_tell (ipc);
+
+    if (current < offset) {
+        /* seeking forward is just like reading without the memcpy */
+        if (ipcio_read (ipc, 0, offset - current) < 0) {
+            fprintf (stderr, "ipcio_seek: empty read %lu bytes error\n",
+                    offset-current);
+            return -1;
+        }
+
+    }
+    else if (offset < current) {
+        /* can only go back to the beginning of the current buffer ... */
+        offset = current - offset;
+        if (offset > ipc->bytes) {
+            fprintf (stderr, "ipcio_seek: %lu > max backwards %lu\n",
+                    offset, ipc->bytes);
+            return -1;
+        }
+        ipc->bytes -= offset;
+    }
+
+    return ipcio_tell (ipc);
+}
+
+/* Returns the number of bytes available in the ring buffer */
+int64_t ipcio_space_left(ipcio_t* ipc)
+{
+    uint64_t bufsz = ipcbuf_get_bufsz ((ipcbuf_t *)ipc);
+    uint64_t nbufs = ipcbuf_get_nbufs ((ipcbuf_t *)ipc);
+    uint64_t full_bufs = ipcbuf_get_nfull((ipcbuf_t*) ipc);
+    int64_t available_bufs = (nbufs - full_bufs);
+
+#ifdef _DEBUG
+    uint64_t clear_bufs = ipcbuf_get_nclear((ipcbuf_t*) ipc);
+    fprintf (stderr,"ipcio_space_left: full_bufs = %lu, clear_bufs = %lu, available_bufs = %lu, sum = %lu\n",
+                  full_bufs, clear_bufs, available_bufs, available_bufs*bufsz);
+#endif
+
+    return available_bufs * bufsz;
+}
+
+/* Returns the percentage of space left in the ring buffer */
+float ipcio_percent_full(ipcio_t* ipc) 
+{
+    uint64_t nbufs = ipcbuf_get_nbufs ((ipcbuf_t *)ipc);
+    uint64_t full_bufs = ipcbuf_get_nfull((ipcbuf_t*) ipc);
+    return ((float)full_bufs) / ((float)nbufs);
+}
+
+/* Returns the byte corresponding the start of data clocking/recording */
+uint64_t ipcio_get_soclock_byte(ipcio_t* ipc) 
+{
+    uint64_t bufsz = ipcbuf_get_bufsz ((ipcbuf_t *)ipc);
+    return bufsz * ((ipcbuf_t*)ipc)->soclock_buf;
+}

@@ -1,1 +1,2 @@
 add_subdirectory(smbuf)
+add_subdirectory(clients)

@@ -4,6 +4,8 @@
 #include "smbuf/ipcbuf.h"
 #include "smbuf/ipcio.h"
 #include "clients/asciiheader.h"
+#include <cstdio>
+#include <cstdlib>
 
 namespace jue {
 
@@ -24,9 +26,11 @@ public:
 
     virtual void unlock() = 0;
 
+    virtual void close() = 0;
+
     virtual void* open_block() = 0;
 
-    virtual ssize_t close_block(uint64_t bytes) = 0;
+    virtual int64_t close_block(uint64_t bytes) = 0;
 
     const uint64_t get_data_bufsz() { return data_bufsz; }
 
@@ -100,7 +104,7 @@ protected:
     int64_t optimal_bytes;
 
     // a temporary buffer to transfer data between target and DB
-    char* buffer;
+    void* buffer;
 
 private:
     key_t data_block_key;
