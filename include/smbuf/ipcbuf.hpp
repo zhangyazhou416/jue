@@ -28,16 +28,16 @@ namespace jue {
 
    *********************************************************************** */
 enum class State : int {
-    Disconnected = 0,   /* was IPCBUF_DISCON  */
-    Viewer      = 1,    /* was IPCBUF_VIEWER  */
-    Writer      = 2,    /* was IPCBUF_WRITER  */
-    Writing     = 3,    /* was IPCBUF_WRITING */
-    WChange     = 4,    /* was IPCBUF_WCHANGE */
-    Reader      = 5,    /* was IPCBUF_READER  */
-    Reading     = 6,    /* was IPCBUF_READING */
-    RStop       = 7,    /* was IPCBUF_RSTOP   */
-    Viewing     = 8,    /* was IPCBUF_VIEWING */
-    VStop       = 9     /* was IPCBUF_VSTOP   */
+    Disconnected = 0, /* was IPCBUF_DISCON  */
+    Viewer = 1, /* was IPCBUF_VIEWER  */
+    Writer = 2, /* was IPCBUF_WRITER  */
+    Writing = 3, /* was IPCBUF_WRITING */
+    WChange = 4, /* was IPCBUF_WCHANGE */
+    Reader = 5, /* was IPCBUF_READER  */
+    Reading = 6, /* was IPCBUF_READING */
+    RStop = 7, /* was IPCBUF_RSTOP   */
+    Viewing = 8, /* was IPCBUF_VIEWING */
+    VStop = 9 /* was IPCBUF_VSTOP   */
 };
 
 /*! Return a human-readable name for a State value */
@@ -75,8 +75,8 @@ public:
     /*! Create a new ring buffer in shared memory.
      *  @param shm_flags  extra flags (e.g. SHM_HUGETLB) OR'd with the
      *                    default IPC flags. Default 0 = no extra flags. */
-    int create(key_t key, uint64_t nbufs, uint64_t bufsz,
-               unsigned num_readers, int device_id = -1, int shm_flags = 0);
+    int create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_readers, int device_id = -1,
+               int shm_flags = 0);
 
     /*! Connect to an already created ipcsync_t struct in shared memory */
     int connect(key_t key);
@@ -139,7 +139,7 @@ public:
     /* ---- State queries ---- */
 
     State state() const { return state_; }
-    void  set_state(State s) { state_ = s; }
+    void set_state(State s) { state_ = s; }
 
     bool is_writer() const;
     bool is_writing() const;
@@ -154,7 +154,7 @@ public:
 
     uint64_t nbufs() const;
     uint64_t bufsz() const;
-    int      device_id() const;
+    int device_id() const;
     unsigned nreaders() const;
 
     uint64_t write_count() const;
@@ -190,9 +190,9 @@ public:
 
     /* ---- Memory management ---- */
 
-    int lock_buffers();     /* mlock shared memory into RAM (requires root) */
-    int unlock_buffers();   /* munlock (allow swap) */
-    int page_buffers();     /* zero-fill all buffers, page them into RAM */
+    int lock_buffers(); /* mlock shared memory into RAM (requires root) */
+    int unlock_buffers(); /* munlock (allow swap) */
+    int page_buffers(); /* zero-fill all buffers, page them into RAM */
 
     /* ---- Reset ---- */
 
@@ -201,24 +201,24 @@ public:
 
     /* ---- Raw access (for CUDA interop and direct buffer access) ---- */
 
-    ipcsync_t* sync_ptr()           { return sync_; }
+    ipcsync_t* sync_ptr() { return sync_; }
     const ipcsync_t* sync_ptr() const { return sync_; }
 
-    char**      buffer_ptrs()       { return buffer_.data(); }
+    char** buffer_ptrs() { return buffer_.data(); }
     char* const* buffer_ptrs() const { return buffer_.data(); }
-    char*       buffer_ptr(uint64_t idx) { return buffer_[idx]; }
+    char* buffer_ptr(uint64_t idx) { return buffer_[idx]; }
 
-    int*        semid_data_ptr()    { return semid_data_.data(); }
-    int         semid_data_at(int i) const { return semid_data_[i]; }
+    int* semid_data_ptr() { return semid_data_.data(); }
+    int semid_data_at(int i) const { return semid_data_[i]; }
 
-    int         syncid() const      { return syncid_; }
-    int         semid_connect() const { return semid_connect_; }
+    int syncid() const { return syncid_; }
+    int semid_connect() const { return semid_connect_; }
 
-    uint64_t    xfer() const        { return xfer_; }
-    void        set_xfer(uint64_t x) { xfer_ = x; }
+    uint64_t xfer() const { return xfer_; }
+    void set_xfer(uint64_t x) { xfer_ = x; }
 
-    uint64_t    viewbuf() const     { return viewbuf_; }
-    void        set_viewbuf(uint64_t v) { viewbuf_ = v; }
+    uint64_t viewbuf() const { return viewbuf_; }
+    void set_viewbuf(uint64_t v) { viewbuf_ = v; }
 
 protected:
     /* ---- Internal helpers ---- */
@@ -236,8 +236,8 @@ protected:
 
     /* ---- Member data ---- */
 
-    State    state_ = State::Disconnected;
-    int      iread_ = -1;           /* reader index, -1 = not a reader */
+    State state_ = State::Disconnected;
+    int iread_ = -1; /* reader index, -1 = not a reader */
     uint64_t xfer_ = 0;
     uint64_t viewbuf_ = 0;
     uint64_t soclock_buf_ = 0;
@@ -246,14 +246,14 @@ protected:
     ipcsync_t* sync_ = nullptr;
 
     /* Dynamically managed arrays (process-local) */
-    std::vector<int>    semid_data_;  /* semaphore IDs, one per reader */
-    std::vector<int>    shmid_;       /* ring buffer shared memory IDs */
-    std::vector<char*>  buffer_;      /* base addresses of sub-blocks */
-    std::vector<void*>  shm_addr_;    /* shm addresses (for CUDA path) */
+    std::vector<int> semid_data_; /* semaphore IDs, one per reader */
+    std::vector<int> shmid_; /* ring buffer shared memory IDs */
+    std::vector<char*> buffer_; /* base addresses of sub-blocks */
+    std::vector<void*> shm_addr_; /* shm addresses (for CUDA path) */
 
     /* Pointers into shared memory (after ipcsync_t) — not owned, do not free */
-    char*   count_  = nullptr;        /* pending xfer count per buffer */
-    key_t*  shmkey_ = nullptr;        /* shared memory keys (one per buffer) */
+    char* count_ = nullptr; /* pending xfer count per buffer */
+    key_t* shmkey_ = nullptr; /* shared memory keys (one per buffer) */
 
 #ifdef HAVE_CUDA
     /* cudaIpcMemHandle_t slots embedded in the sync shm (one per buffer).
@@ -263,7 +263,7 @@ protected:
 #endif
 
     /* System V IPC identifiers */
-    int syncid_        = -1;
+    int syncid_ = -1;
     int semid_connect_ = -1;
 };
 

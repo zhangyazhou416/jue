@@ -93,8 +93,8 @@
 /* Length of the DADA_TIMESTR */
 #define DADA_TIMESTR_LENGTH 21
 
-#define DADA_ERROR_SOFT -1
-#define DADA_ERROR_HARD -2
+#define DADA_ERROR_SOFT  -1
+#define DADA_ERROR_HARD  -2
 #define DADA_ERROR_FATAL -3
 
-#endif  // __DADA_DEF_H
+#endif // __DADA_DEF_H

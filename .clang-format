@@ -1,0 +1,123 @@
+# clang-format style for the jue project
+# Matches the code style found in smbuf/ipcio, smbuf/ipcbuf, and clients/
+#
+# Usage:
+#   clang-format -i <file>          # format in-place
+#   clang-format --dry-run <file>   # check only
+
+BasedOnStyle: LLVM
+
+Language: Cpp
+Standard: c++17
+
+# ---- Indentation ----
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+
+# Namespace content is NOT indented
+NamespaceIndentation: None
+
+# ---- Column limit ----
+ColumnLimit: 100
+
+# ---- Braces ----
+# Function braces on their own line; if/for/while/class/namespace braces attached
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  AfterExternBlock: false
+  BeforeCatch: false
+  BeforeElse: false
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  IndentBraces: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+
+# ---- Access modifiers (public:/private:/protected: at 1 indent, content at 2 indents) ----
+AccessModifierOffset: -4
+
+# ---- Pointer and reference alignment (Type* / Type&) ----
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+
+# ---- Function declarations and definitions ----
+AllowShortFunctionsOnASingleLine: InlineOnly
+AlwaysBreakAfterReturnType: None
+BreakConstructorInitializers: BeforeComma
+ConstructorInitializerIndentWidth: 4
+ConstructorInitializerAllOnOneLineOrOnePerLine: false
+
+# ---- Parameter and argument wrapping ----
+AlignAfterOpenBracket: Align
+BinPackParameters: true
+BinPackArguments: true
+AllowAllParametersOfDeclarationOnNextLine: false
+
+# ---- Template declarations ----
+AlwaysBreakTemplateDeclarations: No
+
+# ---- Control statements ----
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+IndentCaseLabels: false
+
+# ---- Spaces ----
+SpaceBeforeParens: ControlStatements
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+SpaceAfterCStyleCast: false
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeInheritanceColon: true
+SpaceBeforeRangeBasedForLoopColon: true
+SpaceInEmptyParentheses: false
+
+# ---- Alignment ----
+# Disabled: the codebase uses manual alignment with varying patterns.
+# Use // clang-format off / on guards around manually-aligned blocks.
+AlignConsecutiveDeclarations: false
+AlignConsecutiveAssignments: false
+AlignConsecutiveMacros: true
+AlignTrailingComments: false
+
+# ---- Include ordering ----
+# Disabled: include order can be deliberate (e.g. sys/types.h before stdint.h).
+SortIncludes: false
+
+# ---- Preprocessor directives ----
+IndentPPDirectives: None
+
+# ---- Comments ----
+ReflowComments: false
+
+# ---- Empty lines ----
+MaxEmptyLinesToKeep: 1
+
+# ---- Line breaks around operators ----
+BreakBeforeBinaryOperators: None
+BreakBeforeTernaryOperators: true
+
+# ---- Braced lists ----
+Cpp11BracedListStyle: true
+
+# ---- Penalties (discourage certain breaks) ----
+PenaltyReturnTypeOnItsOwnLine: 1000
+PenaltyBreakAssignment: 100
+PenaltyBreakBeforeFirstCallParameter: 100
+PenaltyBreakString: 100
+PenaltyExcessCharacter: 10
+
+# ---- Misc ----
+FixNamespaceComments: true
+CompactNamespaces: false

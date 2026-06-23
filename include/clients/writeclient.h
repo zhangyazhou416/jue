@@ -9,7 +9,6 @@ namespace jue {
    API to hide the IpcBuf state machine transitions. Subclasses override
    open_client / close_client / io_block to define the data pipeline. */
 class WriteClient : public Client {
-
 public:
     WriteClient(const char* key);
     ~WriteClient();
@@ -51,7 +50,7 @@ public:
     int64_t seek(int64_t offset, int whence);
 
 private:
-    int64_t  bytes_transferred_loop;
+    int64_t bytes_transferred_loop;
     uint64_t block_size;
 };
 

@@ -1,9 +1,9 @@
 #include "smbuf/ipcio.hpp"
 
+#include <sys/types.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <sys/types.h>
 
 #include "smbuf/ipcutil.h"
 
@@ -17,18 +17,21 @@
 /* ---- CUDA stream helpers (must be before first use) ---- */
 
 #ifdef HAVE_CUDA
-static inline void stream_create(cudaStream_t& stream) {
+static inline void stream_create(cudaStream_t& stream)
+{
     if (!stream) {
         cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
     }
 }
-static inline void stream_destroy(cudaStream_t& stream) {
+static inline void stream_destroy(cudaStream_t& stream)
+{
     if (stream) {
         cudaStreamDestroy(stream);
         stream = nullptr;
     }
 }
-static inline void stream_sync_checked(cudaStream_t stream) {
+static inline void stream_sync_checked(cudaStream_t stream)
+{
     if (stream) {
         cudaStreamSynchronize(stream);
     }
@@ -58,33 +61,33 @@ IpcIO::~IpcIO()
 IpcIO::IpcIO(IpcIO&& other) noexcept
     : IpcBuf(std::move(other))
 {
-    curbuf_         = other.curbuf_;
-    curbufsz_       = other.curbufsz_;
-    bytes_          = other.bytes_;
-    rdwrt_          = other.rdwrt_;
-    marked_filled_  = other.marked_filled_;
-    sod_pending_    = other.sod_pending_;
-    sod_buf_        = other.sod_buf_;
-    sod_byte_       = other.sod_byte_;
-    buf_ptrs_       = std::move(other.buf_ptrs_);
-    bufs_opened_    = other.bufs_opened_;
+    curbuf_ = other.curbuf_;
+    curbufsz_ = other.curbufsz_;
+    bytes_ = other.bytes_;
+    rdwrt_ = other.rdwrt_;
+    marked_filled_ = other.marked_filled_;
+    sod_pending_ = other.sod_pending_;
+    sod_buf_ = other.sod_buf_;
+    sod_byte_ = other.sod_byte_;
+    buf_ptrs_ = std::move(other.buf_ptrs_);
+    bufs_opened_ = other.bufs_opened_;
     bufs_opened_max_ = other.bufs_opened_max_;
 
 #ifdef HAVE_CUDA
-    stream_         = other.stream_;
-    other.stream_   = nullptr;
+    stream_ = other.stream_;
+    other.stream_ = nullptr;
 #endif
 
     // Reset source
-    other.curbuf_         = nullptr;
-    other.curbufsz_       = 0;
-    other.bytes_          = 0;
-    other.rdwrt_          = 0;
-    other.marked_filled_  = 0;
-    other.sod_pending_    = 0;
-    other.sod_buf_        = 0;
-    other.sod_byte_       = 0;
-    other.bufs_opened_    = 0;
+    other.curbuf_ = nullptr;
+    other.curbufsz_ = 0;
+    other.bytes_ = 0;
+    other.rdwrt_ = 0;
+    other.marked_filled_ = 0;
+    other.sod_pending_ = 0;
+    other.sod_buf_ = 0;
+    other.sod_byte_ = 0;
+    other.bufs_opened_ = 0;
     other.bufs_opened_max_ = 0;
 }
 
@@ -96,31 +99,31 @@ IpcIO& IpcIO::operator=(IpcIO&& other) noexcept
 
 #ifdef HAVE_CUDA
         stream_destroy(stream_);
-        stream_         = other.stream_;
-        other.stream_   = nullptr;
+        stream_ = other.stream_;
+        other.stream_ = nullptr;
 #endif
 
-        curbuf_         = other.curbuf_;
-        curbufsz_       = other.curbufsz_;
-        bytes_          = other.bytes_;
-        rdwrt_          = other.rdwrt_;
-        marked_filled_  = other.marked_filled_;
-        sod_pending_    = other.sod_pending_;
-        sod_buf_        = other.sod_buf_;
-        sod_byte_       = other.sod_byte_;
-        buf_ptrs_       = std::move(other.buf_ptrs_);
-        bufs_opened_    = other.bufs_opened_;
+        curbuf_ = other.curbuf_;
+        curbufsz_ = other.curbufsz_;
+        bytes_ = other.bytes_;
+        rdwrt_ = other.rdwrt_;
+        marked_filled_ = other.marked_filled_;
+        sod_pending_ = other.sod_pending_;
+        sod_buf_ = other.sod_buf_;
+        sod_byte_ = other.sod_byte_;
+        buf_ptrs_ = std::move(other.buf_ptrs_);
+        bufs_opened_ = other.bufs_opened_;
         bufs_opened_max_ = other.bufs_opened_max_;
 
-        other.curbuf_         = nullptr;
-        other.curbufsz_       = 0;
-        other.bytes_          = 0;
-        other.rdwrt_          = 0;
-        other.marked_filled_  = 0;
-        other.sod_pending_    = 0;
-        other.sod_buf_        = 0;
-        other.sod_byte_       = 0;
-        other.bufs_opened_    = 0;
+        other.curbuf_ = nullptr;
+        other.curbufsz_ = 0;
+        other.bytes_ = 0;
+        other.rdwrt_ = 0;
+        other.marked_filled_ = 0;
+        other.sod_pending_ = 0;
+        other.sod_buf_ = 0;
+        other.sod_byte_ = 0;
+        other.bufs_opened_ = 0;
         other.bufs_opened_max_ = 0;
     }
     return *this;
@@ -132,16 +135,16 @@ IpcIO& IpcIO::operator=(IpcIO&& other) noexcept
 
 void IpcIO::init()
 {
-    bytes_         = 0;
-    rdwrt_         = 0;
-    curbuf_        = nullptr;
-    curbufsz_      = 0;
+    bytes_ = 0;
+    rdwrt_ = 0;
+    curbuf_ = nullptr;
+    curbufsz_ = 0;
     marked_filled_ = 0;
-    sod_pending_   = 0;
-    sod_buf_       = 0;
-    sod_byte_      = 0;
+    sod_pending_ = 0;
+    sod_buf_ = 0;
+    sod_byte_ = 0;
     bufs_opened_max_ = 0;
-    bufs_opened_   = 0;
+    bufs_opened_ = 0;
 }
 
 void IpcIO::alloc_buf_ptrs()
@@ -172,8 +175,8 @@ void IpcIO::dealloc_buf_ptrs()
    Lifetime
    ==================================================================== */
 
-int IpcIO::create(key_t key, uint64_t nbufs, uint64_t bufsz,
-                  unsigned num_read, int device_id, int shm_flags)
+int IpcIO::create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_read, int device_id,
+                  int shm_flags)
 {
     if (IpcBuf::create(key, nbufs, bufsz, num_read, device_id, shm_flags) < 0) {
         fprintf(stderr, "ipcio_create: IpcBuf::create error\n");
@@ -401,7 +404,7 @@ int IpcIO::start(uint64_t byte)
         return -1;
     }
 
-    sod_buf_  = byte / bufsz_val;
+    sod_buf_ = byte / bufsz_val;
     sod_byte_ = byte % bufsz_val;
     sod_pending_ = 1;
     rdwrt_ = 'W';
@@ -589,8 +592,7 @@ int64_t IpcIO::write(char* ptr, uint64_t bytes)
 #endif
             if (!marked_filled_) {
 #ifdef _DEBUG
-                fprintf(stderr, "ipcio_write: buffer:%lu mark_filled\n",
-                        sync_ptr()->w_buf_curr);
+                fprintf(stderr, "ipcio_write: buffer:%lu mark_filled\n", sync_ptr()->w_buf_curr);
 #endif
 #ifdef HAVE_CUDA
                 if (dev_id >= 0)
@@ -615,8 +617,7 @@ int64_t IpcIO::write(char* ptr, uint64_t bytes)
         /* Write data to new curbuf */
         if (!curbuf_) {
 #ifdef _DEBUG
-            fprintf(stderr, "ipcio_write: buffer:%lu get_next_write\n",
-                    sync_ptr()->w_buf_next);
+            fprintf(stderr, "ipcio_write: buffer:%lu get_next_write\n", sync_ptr()->w_buf_next);
 #endif
             curbuf_ = get_next_write();
             if (!curbuf_) {
@@ -647,12 +648,11 @@ int64_t IpcIO::write(char* ptr, uint64_t bytes)
             if (dev_id >= 0) {
 #ifdef _DEBUG
                 fprintf(stderr, "ipcio_write: cudaMemcpyAsync (%p, %p, %lu, H2D, stream=%p)\n",
-                        static_cast<void*>(curbuf_ + bytes_),
-                        static_cast<void*>(ptr), space,
+                        static_cast<void*>(curbuf_ + bytes_), static_cast<void*>(ptr), space,
                         static_cast<void*>(stream_));
 #endif
-                int err = cudaMemcpyAsync(curbuf_ + bytes_, ptr, space,
-                                          cudaMemcpyHostToDevice, stream_);
+                int err = cudaMemcpyAsync(curbuf_ + bytes_, ptr, space, cudaMemcpyHostToDevice,
+                                          stream_);
                 if (err != cudaSuccess) {
                     fprintf(stderr, "ipcio_write: cudaMemcpyAsync failed %s\n",
                             cudaGetErrorString(static_cast<cudaError_t>(err)));
@@ -663,8 +663,7 @@ int64_t IpcIO::write(char* ptr, uint64_t bytes)
             {
 #ifdef _DEBUG
                 fprintf(stderr, "ipcio_write: memcpy (%p, %p, %lu)\n",
-                        static_cast<void*>(curbuf_ + bytes_),
-                        static_cast<void*>(ptr), space);
+                        static_cast<void*>(curbuf_ + bytes_), static_cast<void*>(ptr), space);
 #endif
                 memcpy(curbuf_ + bytes_, ptr, space);
             }
@@ -724,12 +723,11 @@ int64_t IpcIO::read(char* ptr, uint64_t bytes)
                 if (dev_id >= 0) {
 #ifdef _DEBUG
                     fprintf(stderr, "ipcio_read: cudaMemcpyAsync (%p, %p, %lu, D2H, stream=%p)\n",
-                            static_cast<void*>(ptr),
-                            static_cast<void*>(curbuf_ + bytes_), space,
+                            static_cast<void*>(ptr), static_cast<void*>(curbuf_ + bytes_), space,
                             static_cast<void*>(stream_));
 #endif
-                    int err = cudaMemcpyAsync(ptr, curbuf_ + bytes_, space,
-                                              cudaMemcpyDeviceToHost, stream_);
+                    int err = cudaMemcpyAsync(ptr, curbuf_ + bytes_, space, cudaMemcpyDeviceToHost,
+                                              stream_);
                     if (err != cudaSuccess) {
                         fprintf(stderr, "ipcio_read: cudaMemcpyAsync failed %s\n",
                                 cudaGetErrorString(static_cast<cudaError_t>(err)));
@@ -739,8 +737,7 @@ int64_t IpcIO::read(char* ptr, uint64_t bytes)
 #endif
                 {
 #ifdef _DEBUG
-                    fprintf(stderr, "ipcio_read: memcpy (%p, %p, %lu)\n",
-                            static_cast<void*>(ptr),
+                    fprintf(stderr, "ipcio_read: memcpy (%p, %p, %lu)\n", static_cast<void*>(ptr),
                             static_cast<void*>(curbuf_ + bytes_), space);
 #endif
                     memcpy(ptr, curbuf_ + bytes_, space);
@@ -760,7 +757,8 @@ int64_t IpcIO::read(char* ptr, uint64_t bytes)
             bytes_ = 0;
         }
 
-        if (bytes == 0) break;
+        if (bytes == 0)
+            break;
     }
 
 #ifdef HAVE_CUDA
@@ -786,8 +784,7 @@ uint64_t IpcIO::tell() const
         current = tell_write();
 
     if (current < 0) {
-        fprintf(stderr, "ipcio_tell: failed tell mode=%c current=%ld\n",
-                rdwrt_, current);
+        fprintf(stderr, "ipcio_tell: failed tell mode=%c current=%ld\n", rdwrt_, current);
         return 0;
     }
 
@@ -839,7 +836,8 @@ int64_t IpcIO::space_left() const
 #ifdef _DEBUG
     uint64_t clear_val = nclear();
     fprintf(stderr, "ipcio_space_left: full_bufs=%lu, clear_bufs=%lu, available_bufs=%ld, sum=%ld\n",
-            full_bufs_val, clear_val, available_bufs, available_bufs * static_cast<int64_t>(bufsz_val));
+            full_bufs_val, clear_val, available_bufs,
+            available_bufs * static_cast<int64_t>(bufsz_val));
 #endif
 
     return available_bufs * static_cast<int64_t>(bufsz_val);
@@ -880,8 +878,7 @@ char* IpcIO::open_block_write(uint64_t* block_id)
     }
 
     if (bufs_opened_ >= bufs_opened_max_) {
-        fprintf(stderr, "ipcio_open_block_write: cannot open more than %u bufs\n",
-                bufs_opened_max_);
+        fprintf(stderr, "ipcio_open_block_write: cannot open more than %u bufs\n", bufs_opened_max_);
         return nullptr;
     }
 
@@ -1061,8 +1058,8 @@ int IpcIO::close_block_read(uint64_t bytes)
     }
 
     if (bytes != curbufsz_) {
-        fprintf(stderr, "ipcio_close_block_read: WARNING! bytes [%lu] != curbufsz [%lu]\n",
-                bytes, curbufsz_);
+        fprintf(stderr, "ipcio_close_block_read: WARNING! bytes [%lu] != curbufsz [%lu]\n", bytes,
+                curbufsz_);
     }
 
     bytes_ += bytes;

@@ -35,8 +35,8 @@ public:
 
     /* ---- Lifetime ---- */
 
-    int create(key_t key, uint64_t nbufs, uint64_t bufsz,
-               unsigned num_read, int device_id = -1, int shm_flags = 0);
+    int create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_read, int device_id = -1,
+               int shm_flags = 0);
     int connect(key_t key);
     int disconnect();
     int destroy();
@@ -50,9 +50,9 @@ public:
          'W' = active writer: is writing
     */
 
-    int  open(char rdwrt);
-    int  close();           /* close and unlock */
-    int  stop();            /* stop writing (no unlock) */
+    int open(char rdwrt);
+    int close(); /* close and unlock */
+    int stop(); /* stop writing (no unlock) */
     bool is_open() const;
 
     /* ---- Simplified single-writer / multi-reader API ----
@@ -83,13 +83,13 @@ public:
 
     /* ---- Start of data for writes ---- */
 
-    int     start(uint64_t byte);
+    int start(uint64_t byte);
     uint64_t sod_minimum() const;
 
     /* ---- Space queries ---- */
 
     int64_t space_left() const;
-    float   percent_full() const;
+    float percent_full() const;
 
     /* ---- Streaming I/O ---- */
 
@@ -101,13 +101,13 @@ public:
     /* ---- Block I/O (direct buffer access) ---- */
 
     char* open_block_read(uint64_t* curbufsz, uint64_t* block_id);
-    int   close_block_read(uint64_t bytes);
+    int close_block_read(uint64_t bytes);
 
     char* open_block_write(uint64_t* block_id);
-    int   update_block_write(uint64_t bytes);
-    int   close_block_write(uint64_t bytes);
+    int update_block_write(uint64_t bytes);
+    int close_block_write(uint64_t bytes);
 
-    int   zero_next_block();
+    int zero_next_block();
 
     /* ---- Clocking ---- */
 
@@ -121,23 +121,23 @@ private:
     void init();
     void alloc_buf_ptrs();
     void dealloc_buf_ptrs();
-    int  check_pending_sod();
-    int  stop_close(bool unlock);
+    int check_pending_sod();
+    int stop_close(bool unlock);
 
     /* ---- Member data ---- */
 
-    char*    curbuf_         = nullptr;
-    uint64_t curbufsz_       = 0;
-    uint64_t bytes_          = 0;    /* bytes into current buffer */
-    char     rdwrt_          = 0;    /* 'r','R','w','W', or 0 */
-    char     marked_filled_  = 0;
-    char     sod_pending_    = 0;
-    uint64_t sod_buf_        = 0;
-    uint64_t sod_byte_       = 0;
+    char* curbuf_ = nullptr;
+    uint64_t curbufsz_ = 0;
+    uint64_t bytes_ = 0; /* bytes into current buffer */
+    char rdwrt_ = 0; /* 'r','R','w','W', or 0 */
+    char marked_filled_ = 0;
+    char sod_pending_ = 0;
+    uint64_t sod_buf_ = 0;
+    uint64_t sod_byte_ = 0;
 
     /* Block I/O support */
     std::vector<char*> buf_ptrs_;
-    unsigned bufs_opened_     = 0;
+    unsigned bufs_opened_ = 0;
     unsigned bufs_opened_max_ = 0;
 
 #ifdef HAVE_CUDA

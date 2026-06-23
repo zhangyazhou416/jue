@@ -7,8 +7,7 @@
 
 namespace jue {
 
-class AsciiHeader
-{
+class AsciiHeader {
 public:
     AsciiHeader();
 
@@ -70,6 +69,6 @@ private:
     char* find(const char* keyword) const;
 };
 
-} // namespace jue 
+} // namespace jue
 
 #endif

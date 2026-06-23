@@ -22,7 +22,7 @@ jue::Client::Client(const char* _key)
     header_block_key = key + 1;
 
     header_block = std::make_unique<IpcBuf>();
-    data_block   = std::make_unique<IpcIO>();
+    data_block = std::make_unique<IpcIO>();
 
     connected = false;
     locked = false;
@@ -48,7 +48,10 @@ jue::Client::~Client()
     // unique_ptr handles cleanup automatically
 }
 
-void jue::Client::connect() { return connect(0); }
+void jue::Client::connect()
+{
+    return connect(0);
+}
 
 void jue::Client::connect(int timeout)
 {
@@ -69,7 +72,7 @@ void jue::Client::connect(int timeout)
 
             header_bufsz = header_block->bufsz();
             header_nbufs = header_block->nbufs();
-            data_bufsz = data_block->bufsz();   // IpcIO inherits IpcBuf
+            data_bufsz = data_block->bufsz(); // IpcIO inherits IpcBuf
             data_nbufs = data_block->nbufs();
 
             header_addresses = header_block->buffer_ptrs();
@@ -87,8 +90,9 @@ void jue::Client::connect(int timeout)
                 sleep(1);
                 conn_attempts++;
             } else {
-                fprintf(stderr, "jue::Client::connect could not connect to data block after %d attempts\n",
-                           timeout);
+                fprintf(stderr,
+                        "jue::Client::connect could not connect to data block after %d attempts\n",
+                        timeout);
             }
         }
     }
@@ -101,13 +105,11 @@ void jue::Client::disconnect()
         exit(-1);
     }
     if (data_block->disconnect() < 0) {
-        fprintf(stderr,
-            "jue::Client::disconnect failed to disconnect from data block\n");
+        fprintf(stderr, "jue::Client::disconnect failed to disconnect from data block\n");
         exit(-1);
     }
     if (header_block->disconnect() < 0) {
-        fprintf(stderr,
-            "jue::Client::disconnect failed to disconnect from header block\n");
+        fprintf(stderr, "jue::Client::disconnect failed to disconnect from header block\n");
         exit(-1);
     }
 
@@ -134,8 +136,8 @@ void jue::Client::register_cuda()
     // don't register data blocks that reside on device.
     if (device_id < 0) {
         fprintf(stderr, "jue::Client::register_cuda cannot register data block that "
-                   "resides on "
-                   "the device\n");
+                        "resides on "
+                        "the device\n");
         return;
     }
 
@@ -164,8 +166,8 @@ void jue::Client::unregister_cuda()
     // don't register data blocks that reside on device.
     if (device_id < 0) {
         fprintf(stderr, "jue::Client::unregister_cuda cannot unregister data block "
-                   "that resides "
-                   "on the device\n");
+                        "that resides "
+                        "on the device\n");
         return;
     }
 

@@ -10,8 +10,7 @@
 
 namespace jue {
 
-class Client
-{
+class Client {
 public:
     Client(const char* key);
 
@@ -60,7 +59,6 @@ public:
     void unregister_cuda();
 
 protected:
-
     std::unique_ptr<IpcBuf> header_block;
 
     std::unique_ptr<IpcIO> data_block;

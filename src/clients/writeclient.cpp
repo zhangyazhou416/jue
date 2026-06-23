@@ -2,7 +2,7 @@
 #include "smbuf/ipcio.hpp"
 #include <cstring>
 
-jue::WriteClient::WriteClient(const char *key)
+jue::WriteClient::WriteClient(const char* key)
     : jue::Client(key)
 {
     connect();

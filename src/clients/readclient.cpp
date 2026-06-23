@@ -2,7 +2,7 @@
 #include "smbuf/ipcio.hpp"
 #include <cstring>
 
-jue::ReadClient::ReadClient(const char *key)
+jue::ReadClient::ReadClient(const char* key)
     : jue::Client(key)
 {
     connect();
@@ -90,12 +90,12 @@ void jue::ReadClient::close()
 char* jue::ReadClient::read_header()
 {
     if (!connected) {
-        fprintf(stderr,"jue::ReadClient::read_header() not connected to data block\n");
+        fprintf(stderr, "jue::ReadClient::read_header() not connected to data block\n");
         exit(-1);
     }
 
     if (!locked) {
-        fprintf(stderr,"jue::ReadClient::read_header() block already locked\n");
+        fprintf(stderr, "jue::ReadClient::read_header() block already locked\n");
         exit(-1);
     }
 
@@ -126,12 +126,12 @@ char* jue::ReadClient::read_header()
 void* jue::ReadClient::open_block()
 {
     if (!connected) {
-        fprintf(stderr,"jue::ReadClient::open_block() not connected to data block\n");
+        fprintf(stderr, "jue::ReadClient::open_block() not connected to data block\n");
         exit(-1);
     }
 
     if (!locked) {
-        fprintf(stderr,"jue::ReadClient::open_block() block not locked\n");
+        fprintf(stderr, "jue::ReadClient::open_block() block not locked\n");
         exit(-1);
     }
 
@@ -158,12 +158,12 @@ uint64_t jue::ReadClient::get_buf_bytes()
 int64_t jue::ReadClient::close_block(uint64_t bytes)
 {
     if (!connected) {
-        fprintf(stderr,"jue::ReadClient::open() not connected to data block\n");
+        fprintf(stderr, "jue::ReadClient::open() not connected to data block\n");
         exit(-1);
     }
 
     if (!locked) {
-        fprintf(stderr,"jue::ReadClient::open() block not locked\n");
+        fprintf(stderr, "jue::ReadClient::open() block not locked\n");
         exit(-1);
     }
 
@@ -229,7 +229,7 @@ int64_t jue::ReadClient::io_loop()
     bool eod = false;
     uint64_t buf_bytes;
 
-    while(!eod && (transfer_bytes == -1 || bytes_transferred_loop < transfer_bytes)) {
+    while (!eod && (transfer_bytes == -1 || bytes_transferred_loop < transfer_bytes)) {
         // determine how many bytes to transfer on this io_loop
         if (transfer_bytes == -1) {
             bytes_to_transfer = block_size;
@@ -254,9 +254,10 @@ int64_t jue::ReadClient::io_loop()
         } else {
             bytes_read = io_block(buffer, buf_bytes);
             if (bytes_read != int64_t(buf_bytes)) {
-                fprintf(stderr, "jue::ReadClient::io_loop() io_data processed fewer bytes %ld than requested %ld\n",
-                           bytes_read,
-                           buf_bytes);
+                fprintf(stderr,
+                        "jue::ReadClient::io_loop() io_data processed fewer bytes %ld than "
+                        "requested %ld\n",
+                        bytes_read, buf_bytes);
                 exit(-1);
             }
 

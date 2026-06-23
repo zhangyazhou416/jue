@@ -4,7 +4,6 @@
 #include "clients/client.h"
 namespace jue {
 class ReadClient : public Client {
-
 public:
     ReadClient(const char* key);
 
@@ -29,7 +28,7 @@ public:
     void configure();
 
     int64_t main();
-    
+
     // the primary data transfer loop
     int64_t io_loop();
 
@@ -45,13 +44,12 @@ public:
     int64_t seek(int64_t offset, int whence);
 
 private:
-
     int64_t bytes_transferred_loop;
 
     size_t buffer_size;
 
     uint64_t block_size;
 };
-}
+} // namespace jue
 
 #endif
