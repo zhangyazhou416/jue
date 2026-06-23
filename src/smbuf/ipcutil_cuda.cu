@@ -111,6 +111,79 @@ void* ipc_alloc_cuda (key_t key, size_t size, int flag, int* shmid, void ** shm_
     return devPtr;
 }
 
+/*!
+  Returns a device pointer using a pre-allocated cudaIpcMemHandle_t slot.
+
+  When creating (IPC_CREAT in flag):
+    - Allocates GPU memory via cudaMalloc
+    - Exports the handle via cudaIpcGetMemHandle → writes to *handle_slot
+
+  When connecting (no IPC_CREAT):
+    - Reads the handle from *handle_slot
+    - Imports via cudaIpcOpenMemHandle → returns a device pointer
+
+  The handle_slot must reside in shared memory visible to both
+  the writer and reader processes.
+*/
+void* ipc_alloc_cuda_from_handle (cudaIpcMemHandle_t* handle_slot, size_t size,
+                                   int flag, int device_id)
+{
+    void * devPtr = 0;
+    cudaError_t error;
+
+#ifdef _DEBUG
+    fprintf (stderr, "ipc_alloc_cuda_from_handle: handle_slot=%p size=%ld flag=%x dev=%d\n",
+             (void*)handle_slot, size, flag, device_id);
+#endif
+
+    error = cudaSetDevice(device_id);
+    if (error != cudaSuccess) {
+        fprintf (stderr, "ipc_alloc_cuda_from_handle: failed to select cuda device %d: %s\n",
+                 device_id, cudaGetErrorString (error));
+        return 0;
+    }
+
+    // If we are creating the shared memory segment
+    if (flag & IPC_CREAT) {
+#ifdef _DEBUG
+        fprintf (stderr, "ipc_alloc_cuda_from_handle: allocating device memory %ld bytes\n", size);
+#endif
+        error = cudaMalloc(&devPtr, size);
+        if (error != cudaSuccess) {
+            fprintf (stderr, "ipc_alloc_cuda_from_handle: failed to allocate %ld bytes on device %d: %s\n",
+                    size, device_id, cudaGetErrorString (error));
+            return 0;
+        }
+
+#ifdef _DEBUG
+        fprintf (stderr, "ipc_alloc_cuda_from_handle: cudaIpcGetMemHandle (%p, %p)\n",
+                 (void*)handle_slot, (void*)devPtr);
+#endif
+        error = cudaIpcGetMemHandle(handle_slot, devPtr);
+        if (error != cudaSuccess) {
+            fprintf (stderr, "ipc_alloc_cuda_from_handle: failed to get IPC memory handle: %s\n",
+                    cudaGetErrorString (error));
+            return 0;
+        }
+    } else {
+#ifdef _DEBUG
+        fprintf (stderr, "ipc_alloc_cuda_from_handle: cudaIpcOpenMemHandle()\n");
+#endif
+        error = cudaIpcOpenMemHandle (&devPtr, *handle_slot, cudaIpcMemLazyEnablePeerAccess);
+        if (error != cudaSuccess) {
+            fprintf (stderr, "ipc_alloc_cuda_from_handle: failed to open memory handle: %s\n",
+                    cudaGetErrorString (error));
+            return 0;
+        }
+    }
+
+#ifdef _DEBUG
+    fprintf (stderr, "ipc_alloc_cuda_from_handle: devPtr=%p\n", (void*)devPtr);
+#endif
+
+    return devPtr;
+}
+
 // detach form memory segment
 int ipc_disconnect_cuda(void* devPtr)
 {

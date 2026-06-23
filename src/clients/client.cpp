@@ -21,14 +21,8 @@ jue::Client::Client(const char* _key)
     data_block_key = key;
     header_block_key = key + 1;
 
-    ipcbuf_t ipcbuf_init = IPCBUF_INIT;
-    ipcio_t ipcio_init = IPCIO_INIT;
-
-    header_block = (ipcbuf_t*)malloc(sizeof(ipcbuf_t));
-    *header_block = ipcbuf_init;
-
-    data_block = (ipcio_t*)malloc(sizeof(ipcio_t));
-    *data_block = ipcio_init;
+    header_block = std::make_unique<IpcBuf>();
+    data_block   = std::make_unique<IpcIO>();
 
     connected = false;
     locked = false;
@@ -51,10 +45,7 @@ jue::Client::Client(const char* _key)
 
 jue::Client::~Client()
 {
-    if (header_block)
-        free(header_block);
-    if (data_block)
-        free(data_block);
+    // unique_ptr handles cleanup automatically
 }
 
 void jue::Client::connect() { return connect(0); }
@@ -69,25 +60,25 @@ void jue::Client::connect(int timeout)
 
     while (!connected) {
         try {
-            if (ipcbuf_connect(header_block, header_block_key) < 0) {
+            if (header_block->connect(header_block_key) < 0) {
                 fprintf(stderr, "jue::Client::connect failed to connect to header block\n");
             }
-            if (ipcio_connect(data_block, data_block_key) < 0) {
+            if (data_block->connect(data_block_key) < 0) {
                 fprintf(stderr, "jue::Client::connect failed to connect to data block\n");
             }
 
-            header_bufsz = ipcbuf_get_bufsz(header_block);
-            header_nbufs = ipcbuf_get_nbufs(header_block);
-            data_bufsz = ipcbuf_get_bufsz((ipcbuf_t*)data_block);
-            data_nbufs = ipcbuf_get_nbufs((ipcbuf_t*)data_block);
+            header_bufsz = header_block->bufsz();
+            header_nbufs = header_block->nbufs();
+            data_bufsz = data_block->bufsz();   // IpcIO inherits IpcBuf
+            data_nbufs = data_block->nbufs();
 
-            header_addresses = ((ipcbuf_t*)header_block)->buffer;
-            data_addresses = ((ipcbuf_t*)data_block)->buffer;
+            header_addresses = header_block->buffer_ptrs();
+            data_addresses = data_block->buffer_ptrs();
 
             header = (char*)malloc(header_bufsz);
 
 #ifdef HAVE_CUDA
-            device_id = ipcbuf_get_device((ipcbuf_t*)data_block);
+            device_id = data_block->device_id();
 #endif
 
             connected = true;
@@ -109,13 +100,13 @@ void jue::Client::disconnect()
         fprintf(stderr, "jue::Client::disconnect not connected to data block\n");
         exit(-1);
     }
-    if (ipcio_disconnect(data_block) < 0) {
-        fprintf(stderr, 
+    if (data_block->disconnect() < 0) {
+        fprintf(stderr,
             "jue::Client::disconnect failed to disconnect from data block\n");
         exit(-1);
     }
-    if (ipcbuf_disconnect(header_block) < 0) {
-        fprintf(stderr, 
+    if (header_block->disconnect() < 0) {
+        fprintf(stderr,
             "jue::Client::disconnect failed to disconnect from header block\n");
         exit(-1);
     }
@@ -148,19 +139,19 @@ void jue::Client::register_cuda()
         return;
     }
 
-    ipcbuf_t* db = (ipcbuf_t*)data_block;
+    IpcBuf* db = data_block.get();
 
     // ensure that the data blocks are SHM locked
-    if (ipcbuf_lock(db) < 0)
+    if (db->lock_buffers() < 0)
         throw std::runtime_error("failed to lock buffers into RAM");
 
     unsigned int flags = 0;
     cudaError_t rval;
-    size_t bufsz = db->sync->bufsz;
+    size_t bufsz = db->bufsz();
 
     // lock each data block buffer as cuda memory
     for (uint64_t ibuf = 0; ibuf < data_nbufs; ibuf++) {
-        rval = cudaHostRegister((void*)db->buffer[ibuf], bufsz, flags);
+        rval = cudaHostRegister((void*)db->buffer_ptr(ibuf), bufsz, flags);
         if (rval != cudaSuccess)
             throw std::runtime_error("cudaHostRegister failed");
     }
@@ -178,12 +169,12 @@ void jue::Client::unregister_cuda()
         return;
     }
 
-    ipcbuf_t* db = (ipcbuf_t*)data_block;
+    IpcBuf* db = data_block.get();
     cudaError_t rval;
 
     // lock each data block buffer as cuda memory
     for (uint64_t ibuf = 0; ibuf < data_nbufs; ibuf++) {
-        rval = cudaHostUnregister((void*)db->buffer[ibuf]);
+        rval = cudaHostUnregister((void*)db->buffer_ptr(ibuf));
         if (rval != cudaSuccess)
             throw std::runtime_error("cudaHostUnRegister failed");
     }

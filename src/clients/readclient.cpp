@@ -1,5 +1,5 @@
 #include "clients/readclient.h"
-#include "smbuf/ipcio.h"
+#include "smbuf/ipcio.hpp"
 #include <cstring>
 
 jue::ReadClient::ReadClient(const char *key)
@@ -14,7 +14,7 @@ jue::ReadClient::ReadClient(const char *key)
     bytes_transferred_loop = 0;
 }
 
-jue::ReadClient::~ReadClient() 
+jue::ReadClient::~ReadClient()
 {
     unlock();
     disconnect();
@@ -32,13 +32,13 @@ void jue::ReadClient::lock()
         exit(-1);
     }
 
-    if (ipcbuf_lock_read(header_block) < 0) {
+    if (header_block->lock_read() < 0) {
         fprintf(stderr, "jue::ReadClient::lock() could not lock header block for reading\n");
         exit(-1);
     }
 
-    if (ipcio_open(data_block, 'R') < 0) {
-        fprintf(stderr, "jue::ReadClient::lock() could not open data block for reading\n");
+    if (data_block->begin_reading() < 0) {
+        fprintf(stderr, "jue::ReadClient::lock() could not begin reading data block\n");
         exit(-1);
     }
 
@@ -57,7 +57,7 @@ void jue::ReadClient::unlock()
         exit(-1);
     }
 
-    if (ipcbuf_unlock_read(header_block) < 0) {
+    if (header_block->unlock_read() < 0) {
         fprintf(stderr, "jue::ReadClient::unlock() could not unlock header block from reading\n");
         exit(-1);
     }
@@ -77,11 +77,11 @@ void jue::ReadClient::close()
         exit(-1);
     }
 
-    ipcbuf_reset((ipcbuf_t*)data_block);
+    data_block->reset();
 
-    if (ipcio_is_open(data_block)) {
-        if (ipcio_close(data_block) < 0) {
-            fprintf(stderr, "jue::ReadClient::close() could not unlock data block from read\n");
+    if (data_block->is_open()) {
+        if (data_block->end_reading() < 0) {
+            fprintf(stderr, "jue::ReadClient::close() could not end reading data block\n");
             exit(-1);
         }
     }
@@ -100,7 +100,7 @@ char* jue::ReadClient::read_header()
     }
 
     uint64_t block_id = 0;
-    char* header_buf = ipcbuf_get_next_read(header_block, &block_id);
+    char* header_buf = header_block->get_next_read(&block_id);
     if (!header_buf) {
         fprintf(stderr, "jue::ReadClient::read_header() could not get next header buffer\n");
         exit(-1);
@@ -109,13 +109,13 @@ char* jue::ReadClient::read_header()
     size_t to_copy = strlen((const char*)header_buf);
     if (to_copy > header_bufsz - 1)
         to_copy = header_bufsz - 1;
-    
+
     memcpy(header, header_buf, to_copy);
 
     char* header_ptr = (char*)header;
     header_ptr[to_copy] = '\0';
 
-    if (ipcbuf_mark_cleared(header_block) < 0) {
+    if (header_block->mark_cleared() < 0) {
         fprintf(stderr, "jue::ReadClient:read_header() could not mark header buffer cleared\n");
         exit(-1);
     }
@@ -136,12 +136,12 @@ void* jue::ReadClient::open_block()
     }
 
     // check for EOD prior to opening a new block
-    if (ipcbuf_eod((ipcbuf_t*)data_block)) {
+    if (data_block->eod()) {
         curr_buf_bytes = 0;
         return NULL;
     }
 
-    curr_buf = (void*)ipcio_open_block_read(data_block, &curr_buf_bytes, &curr_buf_id);
+    curr_buf = (void*)data_block->open_block_read(&curr_buf_bytes, &curr_buf_id);
     if (!curr_buf) {
         fprintf(stderr, "jue::ReadClient::open_block() failed to open block for reading\n");
         exit(-1);
@@ -169,30 +169,30 @@ int64_t jue::ReadClient::close_block(uint64_t bytes)
 
     curr_buf = 0;
     curr_buf_bytes = 0;
-    return ipcio_close_block_read(data_block, bytes);
+    return data_block->close_block_read(bytes);
 }
 
 int64_t jue::ReadClient::read(void* ptr, uint64_t bytes)
 {
     size_t bytes_read = 0;
-    if (ipcbuf_eod((ipcbuf_t*)data_block)) {
+    if (data_block->eod()) {
         fprintf(stderr, "jue::ReadClient::read() EOD on data block\n");
         exit(-1);
     }
 
     // read the specified number of bytes from the data block into the ptr
-    bytes_read = ipcio_read(data_block, (char*)ptr, bytes);
+    bytes_read = data_block->read((char*)ptr, bytes);
     if (bytes_read < 0) {
         fprintf(stderr, "jue::ReadClient::read() ipcio_read error\n");
         exit(-1);
     }
 
     return bytes_read;
-}   
+}
 
 int64_t jue::ReadClient::seek(int64_t offset, int whence)
 {
-    return ipcio_seek(data_block, offset, whence);
+    return data_block->seek(offset, whence);
 }
 
 void jue::ReadClient::configure()

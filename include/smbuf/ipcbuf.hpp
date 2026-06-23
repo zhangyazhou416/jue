@@ -1,0 +1,272 @@
+#ifndef __JUESMBUF_IPCBUF_HPP
+#define __JUESMBUF_IPCBUF_HPP
+
+/* ************************************************************************
+
+   IpcBuf - a C++ class for creation and management of a ring buffer
+   in shared memory, with System V semaphore synchronization.
+
+   Replaces the C ipcbuf_t struct and associated free functions.
+
+   ************************************************************************ */
+
+#include "smbuf/ipcsync.h"
+
+#include <sys/types.h>
+#include <stdint.h>
+#include <vector>
+
+#ifdef HAVE_CUDA
+#include <cuda_runtime.h>
+#endif
+
+namespace jue {
+
+/* ***********************************************************************
+
+   State enum — matches the ipcbuf_t state constants used in shared memory
+
+   *********************************************************************** */
+enum class State : int {
+    Disconnected = 0,   /* was IPCBUF_DISCON  */
+    Viewer      = 1,    /* was IPCBUF_VIEWER  */
+    Writer      = 2,    /* was IPCBUF_WRITER  */
+    Writing     = 3,    /* was IPCBUF_WRITING */
+    WChange     = 4,    /* was IPCBUF_WCHANGE */
+    Reader      = 5,    /* was IPCBUF_READER  */
+    Reading     = 6,    /* was IPCBUF_READING */
+    RStop       = 7,    /* was IPCBUF_RSTOP   */
+    Viewing     = 8,    /* was IPCBUF_VIEWING */
+    VStop       = 9     /* was IPCBUF_VSTOP   */
+};
+
+/*! Return a human-readable name for a State value */
+const char* state_name(State s);
+
+/* ***********************************************************************
+
+   IpcBuf — ring buffer in shared memory
+
+   Manages creation, connection, and destruction of a ring buffer in
+   System V shared memory. Provides writer, reader, and viewer operations
+   synchronized via System V semaphores.
+
+   Not copyable — shared memory and semaphore resources are unique.
+   Movable — ownership can be transferred.
+
+   *********************************************************************** */
+class IpcBuf {
+public:
+    /* ---- Construction / Destruction ---- */
+
+    IpcBuf();
+    virtual ~IpcBuf();
+
+    /* Disallow copy */
+    IpcBuf(const IpcBuf&) = delete;
+    IpcBuf& operator=(const IpcBuf&) = delete;
+
+    /* Allow move */
+    IpcBuf(IpcBuf&& other) noexcept;
+    IpcBuf& operator=(IpcBuf&& other) noexcept;
+
+    /* ---- Lifetime (connect / disconnect / destroy) ---- */
+
+    /*! Create a new ring buffer in shared memory.
+     *  @param shm_flags  extra flags (e.g. SHM_HUGETLB) OR'd with the
+     *                    default IPC flags. Default 0 = no extra flags. */
+    int create(key_t key, uint64_t nbufs, uint64_t bufsz,
+               unsigned num_readers, int device_id = -1, int shm_flags = 0);
+
+    /*! Connect to an already created ipcsync_t struct in shared memory */
+    int connect(key_t key);
+
+    /*! Disconnect from a previously connected ipcsync_t struct in shared memory */
+    int disconnect();
+
+    /*! Destroy the ring buffer space, semaphores, and shared memory */
+    int destroy();
+
+    /* ---- Writer operations ---- */
+
+    /*! Lock this process in as the data writer */
+    int lock_write();
+
+    /*! Unlock this process as the data writer */
+    int unlock_write();
+
+    /*! Disable the start-of-data flag */
+    int disable_sod();
+
+    /*! Enable the start-of-data flag */
+    int enable_sod(uint64_t start_buf, uint64_t start_byte);
+
+    /*! Enable the end-of-data flag */
+    int enable_eod();
+
+    /*! Get the next empty buffer available for writing */
+    char* get_next_write();
+
+    /*! Zero the contents of the next write buffer */
+    int zero_next_write();
+
+    /*! Declare that the last buffer has been filled with nbytes bytes */
+    int mark_filled(uint64_t nbytes);
+
+    /*! Return the write buffer byte offset from the start of the transfer */
+    int64_t tell_write() const;
+
+    /* ---- Reader operations ---- */
+
+    /*! Lock this process in as the data reader */
+    int lock_read();
+
+    /*! Unlock this process as the data reader */
+    int unlock_read();
+
+    /*! Get the next full buffer, and the number of bytes in it */
+    char* get_next_read(uint64_t* bytes);
+
+    /*! Gets the next full buffer without modifying the ring buffer state */
+    char* get_next_readable(uint64_t* bytes, char* interrupt);
+
+    /*! Declare that the last buffer has been cleared and can be recycled */
+    int mark_cleared();
+
+    /*! Return the read buffer byte offset from the start of the transfer */
+    int64_t tell_read() const;
+
+    /* ---- State queries ---- */
+
+    State state() const { return state_; }
+    void  set_state(State s) { state_ = s; }
+
+    bool is_writer() const;
+    bool is_writing() const;
+    bool is_wchange() const;
+    bool is_reader() const;
+    bool sod() const;
+    bool eod() const;
+
+    int iread() const { return iread_; }
+
+    /* ---- Property accessors ---- */
+
+    uint64_t nbufs() const;
+    uint64_t bufsz() const;
+    int      device_id() const;
+    unsigned nreaders() const;
+
+    uint64_t write_count() const;
+    uint64_t write_index() const;
+    uint64_t write_byte_xfer() const;
+    uint64_t write_count_xfer() const;
+
+    uint64_t read_count() const;
+    uint64_t read_count_iread(unsigned iread) const;
+    uint64_t read_index() const;
+
+    uint64_t nclear() const;
+    uint64_t nclear_iread(int iread) const;
+    uint64_t nfull() const;
+    uint64_t nfull_iread(int iread) const;
+
+    uint64_t sodack() const;
+    uint64_t sodack_iread(int iread) const;
+    uint64_t eodack() const;
+    uint64_t eodack_iread(int iread) const;
+
+    int reader_conn() const;
+    int reader_conn_iread(int iread) const;
+
+    int read_sem_count() const;
+    int write_sem_count() const;
+
+    uint64_t sod_minbuf() const;
+
+    /* ---- SOD clocking ---- */
+
+    uint64_t set_soclock_buf();
+
+    /* ---- Memory management ---- */
+
+    int lock_buffers();     /* mlock shared memory into RAM (requires root) */
+    int unlock_buffers();   /* munlock (allow swap) */
+    int page_buffers();     /* zero-fill all buffers, page them into RAM */
+
+    /* ---- Reset ---- */
+
+    int reset();
+    int hard_reset();
+
+    /* ---- Raw access (for CUDA interop and direct buffer access) ---- */
+
+    ipcsync_t* sync_ptr()           { return sync_; }
+    const ipcsync_t* sync_ptr() const { return sync_; }
+
+    char**      buffer_ptrs()       { return buffer_.data(); }
+    char* const* buffer_ptrs() const { return buffer_.data(); }
+    char*       buffer_ptr(uint64_t idx) { return buffer_[idx]; }
+
+    int*        semid_data_ptr()    { return semid_data_.data(); }
+    int         semid_data_at(int i) const { return semid_data_[i]; }
+
+    int         syncid() const      { return syncid_; }
+    int         semid_connect() const { return semid_connect_; }
+
+    uint64_t    xfer() const        { return xfer_; }
+    void        set_xfer(uint64_t x) { xfer_ = x; }
+
+    uint64_t    viewbuf() const     { return viewbuf_; }
+    void        set_viewbuf(uint64_t v) { viewbuf_ = v; }
+
+protected:
+    /* ---- Internal helpers ---- */
+
+    /* Allocate shared memory for the sync structure */
+    int sync_get(key_t key, uint64_t nbufs, int flag);
+
+    /* Get semaphores and attach to ring buffer segments */
+    int buf_get(int flag, int n_readers);
+
+    /* Compute byte offset from start of transfer */
+    uint64_t tell(uint64_t bufnum) const;
+
+    void move_from(IpcBuf&& other) noexcept;
+
+    /* ---- Member data ---- */
+
+    State    state_ = State::Disconnected;
+    int      iread_ = -1;           /* reader index, -1 = not a reader */
+    uint64_t xfer_ = 0;
+    uint64_t viewbuf_ = 0;
+    uint64_t soclock_buf_ = 0;
+
+    /* Shared memory — sync_ points into shm (not owned, shmdt'd on disconnect) */
+    ipcsync_t* sync_ = nullptr;
+
+    /* Dynamically managed arrays (process-local) */
+    std::vector<int>    semid_data_;  /* semaphore IDs, one per reader */
+    std::vector<int>    shmid_;       /* ring buffer shared memory IDs */
+    std::vector<char*>  buffer_;      /* base addresses of sub-blocks */
+    std::vector<void*>  shm_addr_;    /* shm addresses (for CUDA path) */
+
+    /* Pointers into shared memory (after ipcsync_t) — not owned, do not free */
+    char*   count_  = nullptr;        /* pending xfer count per buffer */
+    key_t*  shmkey_ = nullptr;        /* shared memory keys (one per buffer) */
+
+#ifdef HAVE_CUDA
+    /* cudaIpcMemHandle_t slots embedded in the sync shm (one per buffer).
+       Eliminates per-buffer shmget/shmat for the handle exchange.
+       Only valid when on_device_id >= 0. */
+    cudaIpcMemHandle_t* cuda_handles_ = nullptr;
+#endif
+
+    /* System V IPC identifiers */
+    int syncid_        = -1;
+    int semid_connect_ = -1;
+};
+
+} // namespace jue
+
+#endif /* __JUESMBUF_IPCBUF_HPP */

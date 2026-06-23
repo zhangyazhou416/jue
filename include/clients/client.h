@@ -1,11 +1,12 @@
 #ifndef __CLIENT_H
 #define __CLIENT_H
 
-#include "smbuf/ipcbuf.h"
-#include "smbuf/ipcio.h"
+#include "smbuf/ipcbuf.hpp"
+#include "smbuf/ipcio.hpp"
 #include "clients/asciiheader.h"
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 
 namespace jue {
 
@@ -60,9 +61,9 @@ public:
 
 protected:
 
-    ipcbuf_t* header_block;
+    std::unique_ptr<IpcBuf> header_block;
 
-    ipcio_t* data_block;
+    std::unique_ptr<IpcIO> data_block;
 
     bool connected;
 
