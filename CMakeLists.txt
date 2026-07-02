@@ -5,6 +5,7 @@ project(jue, LANGUAGES C CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include_directories(${CMAKE_SOURCE_DIR}/include)
+include_directories(${CMAKE_SOURCE_DIR}/3rdparty/pybind11/include)
 
 find_package(CUDAToolkit QUIET)
 

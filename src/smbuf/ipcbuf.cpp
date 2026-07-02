@@ -84,25 +84,25 @@ namespace jue {
 const char* state_name(State s)
 {
     switch (s) {
-    case State::Disconnected:
+    case State::DISCONNECTED:
         return "DISCON";
-    case State::Viewer:
+    case State::VIEWER:
         return "VIEWER";
-    case State::Writer:
+    case State::WRITER:
         return "WRITER";
-    case State::Writing:
+    case State::WRITING:
         return "WRITING";
-    case State::WChange:
+    case State::WCHANGE:
         return "WCHANGE";
-    case State::Reader:
+    case State::READER:
         return "READER";
-    case State::Reading:
+    case State::READING:
         return "READING";
-    case State::RStop:
+    case State::RSTOP:
         return "RSTOP";
-    case State::Viewing:
+    case State::VIEWING:
         return "VIEWING";
-    case State::VStop:
+    case State::VSTOP:
         return "VSTOP";
     default:
         return "UNKNOWN";
@@ -114,7 +114,7 @@ const char* state_name(State s)
    ==================================================================== */
 
 IpcBuf::IpcBuf()
-    : state_(State::Disconnected)
+    : state_(State::DISCONNECTED)
     , iread_(-1)
     , xfer_(0)
     , viewbuf_(0)
@@ -126,7 +126,7 @@ IpcBuf::IpcBuf()
 
 IpcBuf::~IpcBuf()
 {
-    if (state_ != State::Disconnected) {
+    if (state_ != State::DISCONNECTED) {
         disconnect();
     }
 }
@@ -140,7 +140,7 @@ IpcBuf& IpcBuf::operator=(IpcBuf&& other) noexcept
 {
     if (this != &other) {
         // Disconnect current resources first
-        if (state_ != State::Disconnected) {
+        if (state_ != State::DISCONNECTED) {
             disconnect();
         }
         move_from(std::move(other));
@@ -170,7 +170,7 @@ void IpcBuf::move_from(IpcBuf&& other) noexcept
 #endif
 
     // Reset source to safe disconnected state
-    other.state_ = State::Disconnected;
+    other.state_ = State::DISCONNECTED;
     other.iread_ = -1;
     other.sync_ = nullptr;
     other.syncid_ = -1;
@@ -218,7 +218,7 @@ int IpcBuf::sync_get(key_t key, uint64_t nbufs, int flag)
     fprintf(stderr, "SYNC=%p COUNT=%p\n", static_cast<void*>(sync_), static_cast<void*>(shm_count));
 #endif
 
-    state_ = State::Disconnected;
+    state_ = State::DISCONNECTED;
     viewbuf_ = 0;
 
     return 0;
@@ -353,12 +353,12 @@ int IpcBuf::create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_reade
     sync_->w_buf_curr = 0;
     sync_->w_buf_next = 0;
     sync_->w_xfer = 0;
-    sync_->w_state = static_cast<int>(State::Disconnected);
+    sync_->w_state = static_cast<int>(State::DISCONNECTED);
 
     for (uint64_t iread = 0; iread < JUESMBUF_READERS; ++iread) {
         sync_->r_bufs[iread] = 0;
         sync_->r_xfers[iread] = 0;
-        sync_->r_states[iread] = static_cast<int>(State::Disconnected);
+        sync_->r_states[iread] = static_cast<int>(State::DISCONNECTED);
     }
 
     buffer_ = {};
@@ -411,7 +411,7 @@ int IpcBuf::create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_reade
         }
     }
 
-    state_ = State::Viewer;
+    state_ = State::VIEWER;
     return 0;
 }
 
@@ -448,7 +448,7 @@ int IpcBuf::connect(key_t key)
     fprintf(stderr, "ipcbuf_connect: syncid=%d semid_connect=%d\n", syncid_, semid_connect_);
 #endif
 
-    state_ = State::Viewer;
+    state_ = State::VIEWER;
     return 0;
 }
 
@@ -462,7 +462,7 @@ int IpcBuf::disconnect()
     fprintf(stderr, "ipcbuf_disconnect: iread=%d\n", iread_);
 #endif
 
-    if (state_ == State::Disconnected) {
+    if (state_ == State::DISCONNECTED) {
         return 0; // already disconnected
     }
 
@@ -495,7 +495,7 @@ int IpcBuf::disconnect()
 
     sync_ = nullptr;
 
-    state_ = State::Disconnected;
+    state_ = State::DISCONNECTED;
     iread_ = -1;
 
     return 0;
@@ -507,7 +507,7 @@ int IpcBuf::disconnect()
 
 int IpcBuf::destroy()
 {
-    if (state_ == State::Disconnected) {
+    if (state_ == State::DISCONNECTED) {
         fprintf(stderr, "ipcbuf_destroy: not connected\n");
         return -1;
     }
@@ -565,7 +565,7 @@ int IpcBuf::destroy()
     sync_ = nullptr;
     syncid_ = -1;
 
-    state_ = State::Disconnected;
+    state_ = State::DISCONNECTED;
     iread_ = -1;
 
     return 0;
@@ -581,7 +581,7 @@ int IpcBuf::lock_write()
     fprintf(stderr, "ipcbuf_lock_write: state=%s\n", state_name(state_));
 #endif
 
-    if (state_ != State::Viewer) {
+    if (state_ != State::VIEWER) {
         fprintf(stderr, "ipcbuf_lock_write: not connected\n");
         return -1;
     }
@@ -597,10 +597,10 @@ int IpcBuf::lock_write()
         return -1;
     }
 
-    if (sync_->w_state == static_cast<int>(State::Disconnected)) {
-        state_ = State::WChange;
+    if (sync_->w_state == static_cast<int>(State::DISCONNECTED)) {
+        state_ = State::WCHANGE;
     } else {
-        state_ = State::Writing;
+        state_ = State::WRITING;
     }
 
     sync_->w_state = static_cast<int>(state_);
@@ -630,8 +630,8 @@ int IpcBuf::unlock_write()
         return -1;
     }
 
-    state_ = State::Viewer;
-    sync_->w_state = static_cast<int>(State::Disconnected);
+    state_ = State::VIEWER;
+    sync_->w_state = static_cast<int>(State::DISCONNECTED);
 
     return 0;
 }
@@ -642,13 +642,13 @@ int IpcBuf::unlock_write()
 
 int IpcBuf::disable_sod()
 {
-    if (state_ != State::WChange) {
+    if (state_ != State::WCHANGE) {
         fprintf(stderr, "ipcbuf_disable_sod: not able to change writing state\n");
         return -1;
     }
 
-    state_ = State::Writer;
-    sync_->w_state = static_cast<int>(State::Writer);
+    state_ = State::WRITER;
+    sync_->w_state = static_cast<int>(State::WRITER);
 
     return 0;
 }
@@ -659,7 +659,7 @@ int IpcBuf::disable_sod()
 
 int IpcBuf::enable_eod()
 {
-    if (state_ != State::Writing) {
+    if (state_ != State::WRITING) {
         fprintf(stderr, "ipcbuf_enable_eod: not writing\n");
         return -1;
     }
@@ -668,8 +668,8 @@ int IpcBuf::enable_eod()
     fprintf(stderr, "ipcbuf_enable_eod: setting state=WCHANGE\n");
 #endif
 
-    state_ = State::WChange;
-    sync_->w_state = static_cast<int>(State::WChange);
+    state_ = State::WCHANGE;
+    sync_->w_state = static_cast<int>(State::WCHANGE);
 
     return 0;
 }
@@ -699,7 +699,7 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
     uint64_t ibuf = 0;
 
     /* Must be the designated writer, but not writing */
-    if (state_ != State::Writer && state_ != State::WChange) {
+    if (state_ != State::WRITER && state_ != State::WCHANGE) {
         fprintf(stderr, "ipcbuf_enable_sod: not writer state=%d\n", static_cast<int>(state_));
         return -1;
     }
@@ -770,8 +770,8 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
     fprintf(stderr, "ipcbuf_enable_sod: new_bufs=%ld\n", new_bufs);
 #endif
 
-    state_ = State::Writing;
-    sync_->w_state = static_cast<int>(State::Writing);
+    state_ = State::WRITING;
+    sync_->w_state = static_cast<int>(State::WRITING);
 
     for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
 #ifdef _DEBUG
@@ -803,7 +803,7 @@ char* IpcBuf::get_next_write()
     }
 
     // Changing from WRITER to WRITING
-    if (state_ == State::WChange) {
+    if (state_ == State::WCHANGE) {
 #ifdef _DEBUG
         fprintf(stderr, "ipcbuf_get_next_write: WCHANGE->WRITING enable_sod w_buf=%ld\n",
                 sync_->w_buf_curr);
@@ -911,7 +911,7 @@ int IpcBuf::mark_filled(uint64_t nbytes)
     }
 
     // Increment the buffers written semaphore only if WRITER
-    if (state_ == State::Writer) {
+    if (state_ == State::WRITER) {
 #ifdef _DEBUG
         fprintf(stderr, "ipcbuf_mark_filled: incrementing sync->w_buf_curr=%lu\n", sync_->w_buf_curr);
 #endif
@@ -920,9 +920,9 @@ int IpcBuf::mark_filled(uint64_t nbytes)
     }
 
     // End of a transfer, mark end of data on this transfer
-    if (state_ == State::WChange || nbytes < sync_->bufsz) {
+    if (state_ == State::WCHANGE || nbytes < sync_->bufsz) {
 #ifdef _DEBUG
-        if (state_ == State::WChange)
+        if (state_ == State::WCHANGE)
             fprintf(stderr, "ipcbuf_mark_filled: end xfer #%ld->%ld\n", sync_->w_xfer, xfer_);
 #endif
 
@@ -949,8 +949,8 @@ int IpcBuf::mark_filled(uint64_t nbytes)
         sync_->w_xfer++;
         xfer_ = sync_->w_xfer % JUESMBUF_XFERS;
 
-        state_ = State::Writer;
-        sync_->w_state = static_cast<int>(State::Writer);
+        state_ = State::WRITER;
+        sync_->w_state = static_cast<int>(State::WRITER);
 
         // Corner case where EOD occurred on first byte of the block
         if (0 == nbytes) {
@@ -1006,33 +1006,33 @@ int64_t IpcBuf::tell_write() const
 
 bool IpcBuf::is_writer() const
 {
-    return state_ == State::Writer || state_ == State::WChange || state_ == State::Writing;
+    return state_ == State::WRITER || state_ == State::WCHANGE || state_ == State::WRITING;
 }
 
 bool IpcBuf::is_writing() const
 {
-    return state_ == State::Writing;
+    return state_ == State::WRITING;
 }
 
 bool IpcBuf::is_wchange() const
 {
-    return state_ == State::WChange;
+    return state_ == State::WCHANGE;
 }
 
 bool IpcBuf::is_reader() const
 {
-    return state_ == State::Reader || state_ == State::Reading || state_ == State::RStop;
+    return state_ == State::READER || state_ == State::READING || state_ == State::RSTOP;
 }
 
 bool IpcBuf::sod() const
 {
     // SOD is active when we are past the Reader state
-    return state_ == State::Reading || state_ == State::RStop;
+    return state_ == State::READING || state_ == State::RSTOP;
 }
 
 bool IpcBuf::eod() const
 {
-    return state_ == State::RStop || state_ == State::VStop;
+    return state_ == State::RSTOP || state_ == State::VSTOP;
 }
 
 /* ====================================================================
@@ -1301,7 +1301,7 @@ uint64_t IpcBuf::tell(uint64_t bufnum) const
 
 int IpcBuf::lock_read()
 {
-    if (state_ != State::Viewer) {
+    if (state_ != State::VIEWER) {
         fprintf(stderr, "ipcbuf_lock_read: not connected\n");
         return -1;
     }
@@ -1384,10 +1384,10 @@ int IpcBuf::lock_read()
     fprintf(stderr, "ipcbuf_lock_read: r_states[%d]=%d\n", iread_, sync_->r_states[iread_]);
 #endif
 
-    if (sync_->r_states[iread_] == static_cast<int>(State::Disconnected))
-        state_ = State::Reader;
+    if (sync_->r_states[iread_] == static_cast<int>(State::DISCONNECTED))
+        state_ = State::READER;
     else
-        state_ = State::Reading;
+        state_ = State::READING;
     sync_->r_states[iread_] = static_cast<int>(state_);
 
     xfer_ = sync_->r_xfers[iread_] % JUESMBUF_XFERS;
@@ -1436,8 +1436,8 @@ int IpcBuf::unlock_read()
         return -1;
     }
 
-    state_ = State::Viewer;
-    sync_->r_states[iread_] = static_cast<int>(State::Disconnected);
+    state_ = State::VIEWER;
+    sync_->r_states[iread_] = static_cast<int>(State::DISCONNECTED);
 
     // Records the start block number of the xfer
     sync_->s_buf[xfer_] = sync_->r_bufs[iread_];
@@ -1475,7 +1475,7 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
         fprintf(stderr, "ipcbuf_get_next_read: decrement[%d] full_count worked!\n", iread);
 #endif
 
-        if (id->state() == State::Reader) {
+        if (id->state() == State::READER) {
             id->set_xfer(id->sync_ptr()->r_xfers[iread] % JUESMBUF_XFERS);
 
 #ifdef _DEBUG
@@ -1484,8 +1484,8 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
                     id->sync_ptr()->s_byte[id->xfer()]);
 #endif
 
-            id->set_state(State::Reading);
-            id->sync_ptr()->r_states[iread] = static_cast<int>(State::Reading);
+            id->set_state(State::READING);
+            id->sync_ptr()->r_states[iread] = static_cast<int>(State::READING);
 
             id->sync_ptr()->r_bufs[iread] = id->sync_ptr()->s_buf[id->xfer()];
             start_byte = id->sync_ptr()->s_byte[id->xfer()];
@@ -1508,14 +1508,14 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
         fprintf(stderr, "ipcbuf_get_next_read: not reader\n");
 #endif
         iread = 0;
-        if (id->state() == State::Viewer) {
+        if (id->state() == State::VIEWER) {
 #ifdef _DEBUG
             fprintf(stderr, "ipcbuf_get_next_read: start viewing xfer=%ld start buf=%ld byte=%ld\n",
                     id->sync_ptr()->r_xfers[iread], id->sync_ptr()->s_buf[id->xfer()],
                     id->sync_ptr()->s_byte[id->xfer()]);
 #endif
             id->set_xfer(id->sync_ptr()->r_xfers[iread] % JUESMBUF_XFERS);
-            id->set_state(State::Viewing);
+            id->set_state(State::VIEWING);
 
             id->set_viewbuf(id->sync_ptr()->s_buf[id->xfer()]);
             start_byte = id->sync_ptr()->s_byte[id->xfer()];
@@ -1544,7 +1544,7 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 #endif
             if (id->sync_ptr()->eod[id->xfer()] && id->sync_ptr()->r_bufs[iread] &&
                 id->sync_ptr()->r_bufs[iread] == id->sync_ptr()->e_buf[id->xfer()]) {
-                id->set_state(State::VStop);
+                id->set_state(State::VSTOP);
                 break;
             }
 
@@ -1599,7 +1599,7 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
         return nullptr;
 
     // Only supports viewers
-    if (state_ != State::Viewer && state_ != State::Viewing) {
+    if (state_ != State::VIEWER && state_ != State::VIEWING) {
         fprintf(stderr, "ipcbuf_get_next_readable: was not a viewer\n");
         return nullptr;
     }
@@ -1645,7 +1645,7 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
         float_sleep(0.1);
     }
 
-    state_ = State::Viewing;
+    state_ = State::VIEWING;
     ibuf_val = viewbuf_ % sync_->nbufs;
 
     // Compute the number of bytes available
@@ -1677,7 +1677,7 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
 
 int IpcBuf::mark_cleared()
 {
-    if (state_ != State::Reading) {
+    if (state_ != State::READING) {
         fprintf(stderr, "ipcbuf_mark_cleared: not reading\n");
         return -1;
     }
@@ -1696,8 +1696,8 @@ int IpcBuf::mark_cleared()
                 __atomic_load_n(&sync_->clear_count[iread_], __ATOMIC_SEQ_CST));
 #endif
 
-        state_ = State::RStop;
-        sync_->r_states[iread_] = static_cast<int>(State::RStop);
+        state_ = State::RSTOP;
+        sync_->r_states[iread_] = static_cast<int>(State::RSTOP);
 
         sync_->r_xfers[iread_]++;
         xfer_ = sync_->r_xfers[iread_] % JUESMBUF_XFERS;
@@ -1725,9 +1725,9 @@ int64_t IpcBuf::tell_read() const
     if (eod())
         return -1;
 
-    if (state_ == State::Reading)
+    if (state_ == State::READING)
         return static_cast<int64_t>(tell(sync_->r_bufs[iread_]));
-    else if (state_ == State::Viewing)
+    else if (state_ == State::VIEWING)
         return static_cast<int64_t>(tell(viewbuf_));
     else
         return 0;

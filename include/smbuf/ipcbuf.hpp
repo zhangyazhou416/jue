@@ -28,16 +28,16 @@ namespace jue {
 
    *********************************************************************** */
 enum class State : int {
-    Disconnected = 0, /* was IPCBUF_DISCON  */
-    Viewer = 1, /* was IPCBUF_VIEWER  */
-    Writer = 2, /* was IPCBUF_WRITER  */
-    Writing = 3, /* was IPCBUF_WRITING */
-    WChange = 4, /* was IPCBUF_WCHANGE */
-    Reader = 5, /* was IPCBUF_READER  */
-    Reading = 6, /* was IPCBUF_READING */
-    RStop = 7, /* was IPCBUF_RSTOP   */
-    Viewing = 8, /* was IPCBUF_VIEWING */
-    VStop = 9 /* was IPCBUF_VSTOP   */
+    DISCONNECTED = 0, /* IPCBUF_DISCON  */
+    VIEWER = 1, /*  IPCBUF_VIEWER  */
+    WRITER = 2, /*  IPCBUF_WRITER  */
+    WRITING = 3, /*  IPCBUF_WRITING */
+    WCHANGE = 4, /* IPCBUF_WCHANGE */
+    READER = 5, /*  IPCBUF_READER  */
+    READING = 6, /*  IPCBUF_READING */
+    RSTOP = 7, /*  IPCBUF_RSTOP   */
+    VIEWING = 8, /*  IPCBUF_VIEWING */
+    VSTOP = 9 /*  IPCBUF_VSTOP   */
 };
 
 /*! Return a human-readable name for a State value */
@@ -236,7 +236,7 @@ protected:
 
     /* ---- Member data ---- */
 
-    State state_ = State::Disconnected;
+    State state_ = State::DISCONNECTED;
     int iread_ = -1; /* reader index, -1 = not a reader */
     uint64_t xfer_ = 0;
     uint64_t viewbuf_ = 0;
