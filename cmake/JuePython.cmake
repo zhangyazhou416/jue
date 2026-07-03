@@ -40,6 +40,7 @@ find_package(Python COMPONENTS Interpreter Development REQUIRED)
 message(STATUS "Found Python ${Python_VERSION}: ${Python_EXECUTABLE}")
 
 # Map modern FindPython variables to legacy names used throughout this file
+set(PYTHON_EXECUTABLE ${Python_EXECUTABLE})
 set(PYTHONINTERP_FOUND ${Python_FOUND})
 set(PYTHON_VERSION_MAJOR ${Python_VERSION_MAJOR})
 set(PYTHON_VERSION_MINOR ${Python_VERSION_MINOR})
@@ -222,44 +223,40 @@ endif()
 # Sets the python installation directory JUE_PYTHON_DIR
 # From https://github.com/pothosware/SoapySDR/tree/master/python
 # https://github.com/pothosware/SoapySDR/blob/master/LICENSE_1_0.txt
+#
+# JUE_PYTHON_DIR is auto-detected from the found Python interpreter's
+# own site-packages path. This means:
+#   - cmake -DPython_EXECUTABLE=/path/to/conda/python  → installs to conda site-packages
+#   - cmake ..                                          → installs to system Python site-packages
+#
+# Users may override it:
+#   cmake -DJUE_PYTHON_DIR=/custom/absolute/path ..
 # #######################################################################
 
 if(NOT DEFINED JUE_PYTHON_DIR)
+    # Ask the found Python interpreter for its own platlib (site-packages) path.
+    # This automatically follows whatever Python is in use: system, conda, venv, etc.
     execute_process(
-        COMMAND
-        ${PYTHON_EXECUTABLE} -c
-        "import os
-import sysconfig
-import site
-
-install_dir = None
-prefix = '${CMAKE_INSTALL_PREFIX}'
-
-#use sites when the prefix is already recognized
-try:
-  paths = [p for p in site.getsitepackages() if p.startswith(prefix)]
-  if len(paths) == 1: install_dir = paths[0]
-except AttributeError: pass
-
-if not install_dir:
-    # Newer Python versions have 'venv' scheme, use for all OSs.
-    if 'venv' in sysconfig.get_scheme_names():
-        scheme = 'venv'
-    elif os.name == 'nt':
-        scheme = 'nt'
-    else:
-        scheme = 'posix_prefix'
-    install_dir = sysconfig.get_path('platlib', scheme=scheme, vars={'base': prefix, 'platbase': prefix})
-print(os.path.relpath(install_dir, prefix))"
+        COMMAND ${PYTHON_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_path('platlib'))"
         OUTPUT_STRIP_TRAILING_WHITESPACE
-        OUTPUT_VARIABLE JUE_PYTHON_DIR)
-endif()
+        OUTPUT_VARIABLE _jue_python_dir_computed
+    )
 
-if(JUE_PYTHON_DIR)
-    file(TO_CMAKE_PATH ${JUE_PYTHON_DIR} JUE_PYTHON_DIR)
+    if(_jue_python_dir_computed)
+        file(TO_CMAKE_PATH "${_jue_python_dir_computed}" _jue_python_dir_computed)
+    else()
+        set(_jue_python_dir_computed "lib/python${PYTHON_SHORT_VER}/site-packages")
+    endif()
+
+    set(JUE_PYTHON_DIR "${_jue_python_dir_computed}" CACHE PATH
+        "Python module installation directory (absolute path)")
+    message(STATUS "JUE_PYTHON_DIR (auto): ${JUE_PYTHON_DIR}")
 else()
-    # Fallback: use standard site-packages path
-    set(JUE_PYTHON_DIR "lib/python${PYTHON_SHORT_VER}/site-packages")
+    # User-specified: normalize and cache.
+    file(TO_CMAKE_PATH "${JUE_PYTHON_DIR}" _jue_python_dir_user)
+    set(JUE_PYTHON_DIR "${_jue_python_dir_user}" CACHE PATH
+        "Python module installation directory (absolute path)")
+    message(STATUS "JUE_PYTHON_DIR (user): ${JUE_PYTHON_DIR}")
 endif()
 
 # #######################################################################
