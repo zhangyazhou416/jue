@@ -8,7 +8,8 @@ namespace jue {
 /* Single-writer client. Uses the simplified begin_writing/end_writing
    API to hide the IpcBuf state machine transitions. Subclasses override
    open_client / close_client / io_block to define the data pipeline. */
-class WriteClient : public Client {
+class WriteClient : public Client
+{
 public:
     WriteClient(const char* key);
     ~WriteClient();

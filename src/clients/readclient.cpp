@@ -2,8 +2,7 @@
 #include "smbuf/ipcio.hpp"
 #include <cstring>
 
-jue::ReadClient::ReadClient(const char* key)
-    : jue::Client(key)
+jue::ReadClient::ReadClient(const char* key) : jue::Client(key)
 {
     connect();
     lock();
@@ -33,7 +32,8 @@ void jue::ReadClient::lock()
     }
 
     if (header_block->lock_read() < 0) {
-        fprintf(stderr, "jue::ReadClient::lock() could not lock header block for reading\n");
+        fprintf(stderr,
+                "jue::ReadClient::lock() could not lock header block for reading\n");
         exit(-1);
     }
 
@@ -58,7 +58,8 @@ void jue::ReadClient::unlock()
     }
 
     if (header_block->unlock_read() < 0) {
-        fprintf(stderr, "jue::ReadClient::unlock() could not unlock header block from reading\n");
+        fprintf(stderr,
+                "jue::ReadClient::unlock() could not unlock header block from reading\n");
         exit(-1);
     }
 
@@ -81,7 +82,8 @@ void jue::ReadClient::close()
 
     if (data_block->is_open()) {
         if (data_block->end_reading() < 0) {
-            fprintf(stderr, "jue::ReadClient::close() could not end reading data block\n");
+            fprintf(stderr,
+                    "jue::ReadClient::close() could not end reading data block\n");
             exit(-1);
         }
     }
@@ -102,7 +104,8 @@ char* jue::ReadClient::read_header()
     uint64_t block_id = 0;
     char* header_buf = header_block->get_next_read(&block_id);
     if (!header_buf) {
-        fprintf(stderr, "jue::ReadClient::read_header() could not get next header buffer\n");
+        fprintf(stderr,
+                "jue::ReadClient::read_header() could not get next header buffer\n");
         exit(-1);
     }
 
@@ -116,7 +119,8 @@ char* jue::ReadClient::read_header()
     header_ptr[to_copy] = '\0';
 
     if (header_block->mark_cleared() < 0) {
-        fprintf(stderr, "jue::ReadClient:read_header() could not mark header buffer cleared\n");
+        fprintf(stderr,
+                "jue::ReadClient:read_header() could not mark header buffer cleared\n");
         exit(-1);
     }
 
@@ -143,17 +147,15 @@ void* jue::ReadClient::open_block()
 
     curr_buf = (void*)data_block->open_block_read(&curr_buf_bytes, &curr_buf_id);
     if (!curr_buf) {
-        fprintf(stderr, "jue::ReadClient::open_block() failed to open block for reading\n");
+        fprintf(stderr,
+                "jue::ReadClient::open_block() failed to open block for reading\n");
         exit(-1);
     }
 
     return curr_buf;
 }
 
-uint64_t jue::ReadClient::get_buf_bytes()
-{
-    return curr_buf_bytes;
-}
+uint64_t jue::ReadClient::get_buf_bytes() { return curr_buf_bytes; }
 
 int64_t jue::ReadClient::close_block(uint64_t bytes)
 {
@@ -195,10 +197,7 @@ int64_t jue::ReadClient::seek(int64_t offset, int whence)
     return data_block->seek(offset, whence);
 }
 
-void jue::ReadClient::configure()
-{
-    block_size = get_data_bufsz();
-}
+void jue::ReadClient::configure() { block_size = get_data_bufsz(); }
 
 int64_t jue::ReadClient::main()
 {
@@ -254,10 +253,12 @@ int64_t jue::ReadClient::io_loop()
         } else {
             bytes_read = io_block(buffer, buf_bytes);
             if (bytes_read != int64_t(buf_bytes)) {
-                fprintf(stderr,
-                        "jue::ReadClient::io_loop() io_data processed fewer bytes %ld than "
-                        "requested %ld\n",
-                        bytes_read, buf_bytes);
+                fprintf(
+                    stderr,
+                    "jue::ReadClient::io_loop() io_data processed fewer bytes %ld than "
+                    "requested %ld\n",
+                    bytes_read,
+                    buf_bytes);
                 exit(-1);
             }
 

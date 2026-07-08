@@ -1,23 +1,24 @@
 #include "smbuf/ipcbuf.hpp"
 
+#include <strings.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include <strings.h>
 
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include <sys/ipc.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 
+#include <sched.h>
 #include <sys/select.h>
 #include <ctime>
-#include <sched.h>
 
 #include "smbuf/ipcutil.h"
 
@@ -43,11 +44,38 @@ void float_sleep(float seconds)
 
 /* ---- Atomic spin-wait helpers (replaces System V semop blocking) ---- */
 
+static int get_optimal_spin_limit()
+{
+    static int limit = 1000; // 默认值
+    static bool initialized = false;
+
+    if (!initialized) {
+        std::ifstream freq("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq");
+        if (freq.is_open()) {
+            int max_freq_khz;
+            freq >> max_freq_khz;
+            // 高频 CPU 可以适当增加自旋次数（比如 3GHz 以上翻倍）
+            if (max_freq_khz > 3000000) {
+                limit = 2000;
+            }
+            freq.close();
+        }
+        initialized = true;
+    }
+    return limit;
+}
+
 /* CPU relax for short spin loops */
 static inline void spin_pause(int& spins)
 {
-    if (spins < 1000) {
-        __builtin_ia32_pause();
+    static int spin_limit = get_optimal_spin_limit();
+
+    if (spins < spin_limit) {
+#if defined(__x86_64__)
+        __asm__ volatile("pause");
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
         spins++;
     } else {
         sched_yield();
@@ -60,17 +88,20 @@ static inline void spin_pause(int& spins)
 static inline int atomic_blocking_decrement(int* counter)
 {
     int spins = 0;
-    int expected;
+    int old_val, new_val;
+
     do {
-        expected = __atomic_load_n(counter, __ATOMIC_SEQ_CST);
-        if (expected <= 0) {
+        old_val = __atomic_load_n(counter, __ATOMIC_SEQ_CST);
+        if (old_val <= 0) {
             spin_pause(spins);
             continue;
         }
         spins = 0;
-    } while (!__atomic_compare_exchange_n(counter, &expected, expected - 1, 1, __ATOMIC_SEQ_CST,
-                                          __ATOMIC_SEQ_CST));
-    return expected - 1;
+        new_val = old_val - 1;
+    } while (!__atomic_compare_exchange_n(
+        counter, &old_val, new_val, 1, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+
+    return new_val;
 }
 
 } // anonymous namespace
@@ -114,15 +145,16 @@ const char* state_name(State s)
    ==================================================================== */
 
 IpcBuf::IpcBuf()
-    : state_(State::DISCONNECTED)
-    , iread_(-1)
-    , xfer_(0)
-    , viewbuf_(0)
-    , soclock_buf_(0)
-    , sync_(nullptr)
-    , syncid_(-1)
-    , semid_connect_(-1)
-{}
+    : state_(State::DISCONNECTED),
+      iread_(-1),
+      xfer_(0),
+      viewbuf_(0),
+      soclock_buf_(0),
+      sync_(nullptr),
+      syncid_(-1),
+      semid_connect_(-1)
+{
+}
 
 IpcBuf::~IpcBuf()
 {
@@ -131,10 +163,7 @@ IpcBuf::~IpcBuf()
     }
 }
 
-IpcBuf::IpcBuf(IpcBuf&& other) noexcept
-{
-    move_from(std::move(other));
-}
+IpcBuf::IpcBuf(IpcBuf&& other) noexcept { move_from(std::move(other)); }
 
 IpcBuf& IpcBuf::operator=(IpcBuf&& other) noexcept
 {
@@ -215,7 +244,10 @@ int IpcBuf::sync_get(key_t key, uint64_t nbufs, int flag)
 #endif
 
 #ifdef _DEBUG
-    fprintf(stderr, "SYNC=%p COUNT=%p\n", static_cast<void*>(sync_), static_cast<void*>(shm_count));
+    fprintf(stderr,
+            "SYNC=%p COUNT=%p\n",
+            static_cast<void*>(sync_),
+            static_cast<void*>(shm_count));
 #endif
 
     state_ = State::DISCONNECTED;
@@ -233,15 +265,21 @@ int IpcBuf::buf_get(int flag, int n_readers)
     int retval = 0;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_get: semkey_connect=0x%x shmkey=0x%x\n", sync_->semkey_connect,
+    fprintf(stderr,
+            "ipcbuf_get: semkey_connect=0x%x shmkey=0x%x\n",
+            sync_->semkey_connect,
             shmkey_[0]);
 #endif
 
     // Shared memory connection semaphores
     semid_connect_ = semget(sync_->semkey_connect, JUESMBUF_CONN_NSEM, flag);
     if (semid_connect_ < 0) {
-        fprintf(stderr, "ipcbuf_get: semget(0x%x, %d, 0x%x): %s\n", sync_->semkey_connect,
-                JUESMBUF_CONN_NSEM, flag, strerror(errno));
+        fprintf(stderr,
+                "ipcbuf_get: semget(0x%x, %d, 0x%x): %s\n",
+                sync_->semkey_connect,
+                JUESMBUF_CONN_NSEM,
+                flag,
+                strerror(errno));
         retval = -1;
     }
 
@@ -254,8 +292,12 @@ int IpcBuf::buf_get(int flag, int n_readers)
     for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
         semid_data_[iread] = semget(sync_->semkey_data[iread], JUESMBUF_DATA_NSEM, flag);
         if (semid_data_[iread] < 0) {
-            fprintf(stderr, "ipcbuf_get: semget(0x%x, %d, 0x%x): %s\n", sync_->semkey_data[iread],
-                    JUESMBUF_DATA_NSEM, flag, strerror(errno));
+            fprintf(stderr,
+                    "ipcbuf_get: semget(0x%x, %d, 0x%x): %s\n",
+                    sync_->semkey_data[iread],
+                    JUESMBUF_DATA_NSEM,
+                    flag,
+                    strerror(errno));
             retval = -1;
         }
 #ifdef _DEBUG
@@ -272,9 +314,8 @@ int IpcBuf::buf_get(int flag, int n_readers)
         if (sync_->on_device_id >= 0) {
             // Use the pre-allocated handle slot in sync shm — no separate
             // shmget/shmat for the handle exchange.
-            buffer_[ibuf] = static_cast<char*>(ipc_alloc_cuda_from_handle(&cuda_handles_[ibuf],
-                                                                          sync_->bufsz, flag,
-                                                                          sync_->on_device_id));
+            buffer_[ibuf] = static_cast<char*>(ipc_alloc_cuda_from_handle(
+                &cuda_handles_[ibuf], sync_->bufsz, flag, sync_->on_device_id));
             // CUDA path: no separate shm segment, mark as unused
             shmid_[ibuf] = -1;
             shm_addr_[ibuf] = nullptr;
@@ -286,7 +327,8 @@ int IpcBuf::buf_get(int flag, int n_readers)
             shm_addr_[ibuf] = buffer_[ibuf];
         }
         if (buffer_[ibuf] == nullptr) {
-            fprintf(stderr, "ipcbuf_get: ipc_alloc buffer[%ld] %s\n", ibuf, strerror(errno));
+            fprintf(
+                stderr, "ipcbuf_get: ipc_alloc buffer[%ld] %s\n", ibuf, strerror(errno));
             retval = -1;
             break;
         }
@@ -299,14 +341,22 @@ int IpcBuf::buf_get(int flag, int n_readers)
    Lifetime: create
    ==================================================================== */
 
-int IpcBuf::create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_readers, int device_id,
+int IpcBuf::create(key_t key,
+                   uint64_t nbufs,
+                   uint64_t bufsz,
+                   unsigned num_readers,
+                   int device_id,
                    int shm_flags)
 {
     int flag = IPCUTIL_PERM | IPC_CREAT | IPC_EXCL | shm_flags;
     int retval = 0;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_create: key=%d nbufs=%ld bufsz=%ld n_readers=%d\n", key, nbufs, bufsz,
+    fprintf(stderr,
+            "ipcbuf_create: key=%d nbufs=%ld bufsz=%ld n_readers=%d\n",
+            key,
+            nbufs,
+            bufsz,
             num_readers);
 #endif
 
@@ -384,7 +434,8 @@ int IpcBuf::create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_reade
         return -1;
     }
 
-    retval = ipc_semop(semid_connect_, JUESMBUF_READ_SEM, static_cast<short>(sync_->n_readers), 0);
+    retval = ipc_semop(
+        semid_connect_, JUESMBUF_READ_SEM, static_cast<short>(sync_->n_readers), 0);
     if (retval < 0) {
         fprintf(stderr, "ipcbuf_create: error incrementing READ\n");
         return -1;
@@ -394,19 +445,25 @@ int IpcBuf::create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_reade
     for (uint64_t iread = 0; iread < num_readers; ++iread) {
         retval = ipc_semop(semid_data_[iread], JUESMBUF_SODACK_SEM, JUESMBUF_XFERS, 0);
         if (retval < 0) {
-            fprintf(stderr, "ipcbuf_create: error incrementing SODACK for reader %ld\n", iread);
+            fprintf(stderr,
+                    "ipcbuf_create: error incrementing SODACK for reader %ld\n",
+                    iread);
             return -1;
         }
 
         retval = ipc_semop(semid_data_[iread], JUESMBUF_EODACK_SEM, JUESMBUF_XFERS, 0);
         if (retval < 0) {
-            fprintf(stderr, "ipcbuf_create: error incrementing EODACK for reader %ld\n", iread);
+            fprintf(stderr,
+                    "ipcbuf_create: error incrementing EODACK for reader %ld\n",
+                    iread);
             return -1;
         }
 
         retval = ipc_semop(semid_data_[iread], JUESMBUF_READER_CONN_SEM, 1, 0);
         if (retval < 0) {
-            fprintf(stderr, "ipcbuf_create: error incrementing READER_CONN for reader %ld\n", iread);
+            fprintf(stderr,
+                    "ipcbuf_create: error incrementing READER_CONN for reader %ld\n",
+                    iread);
             return -1;
         }
     }
@@ -431,7 +488,10 @@ int IpcBuf::connect(key_t key)
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_connect: key=0x%x nbufs=%ld bufsz=%ld\n", key, sync_->nbufs,
+    fprintf(stderr,
+            "ipcbuf_connect: key=0x%x nbufs=%ld bufsz=%ld\n",
+            key,
+            sync_->nbufs,
             sync_->bufsz);
 #endif
 
@@ -445,7 +505,8 @@ int IpcBuf::connect(key_t key)
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_connect: syncid=%d semid_connect=%d\n", syncid_, semid_connect_);
+    fprintf(
+        stderr, "ipcbuf_connect: syncid=%d semid_connect=%d\n", syncid_, semid_connect_);
 #endif
 
     state_ = State::VIEWER;
@@ -587,8 +648,10 @@ int IpcBuf::lock_write()
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_lock_write: decrement WRITE=%d addr=%p\n",
-            semctl(semid_connect_, JUESMBUF_WRITE_SEM, GETVAL), static_cast<const void*>(this));
+    fprintf(stderr,
+            "ipcbuf_lock_write: decrement WRITE=%d addr=%p\n",
+            semctl(semid_connect_, JUESMBUF_WRITE_SEM, GETVAL),
+            static_cast<const void*>(this));
 #endif
 
     // Decrement the write semaphore (only one can)
@@ -621,7 +684,8 @@ int IpcBuf::unlock_write()
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_unlock_write: increment WRITE=%d\n",
+    fprintf(stderr,
+            "ipcbuf_unlock_write: increment WRITE=%d\n",
             semctl(semid_connect_, JUESMBUF_WRITE_SEM, GETVAL));
 #endif
 
@@ -678,7 +742,7 @@ int IpcBuf::enable_eod()
    Writer: sod_minbuf
    ==================================================================== */
 
-uint64_t IpcBuf::sod_minbuf() const
+uint64_t IpcBuf::get_sod_minbuf() const
 {
     /* Since we may have multiple transfers, the minimum sod will be relative
        to the first buffer we clocked data onto */
@@ -700,37 +764,50 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
 
     /* Must be the designated writer, but not writing */
     if (state_ != State::WRITER && state_ != State::WCHANGE) {
-        fprintf(stderr, "ipcbuf_enable_sod: not writer state=%d\n", static_cast<int>(state_));
+        fprintf(
+            stderr, "ipcbuf_enable_sod: not writer state=%d\n", static_cast<int>(state_));
         return -1;
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_enable_sod: start buf=%ld w_buf_curr=%ld w_buf_next=%ld\n", start_buf,
-            sync_->w_buf_curr, sync_->w_buf_next);
+    fprintf(stderr,
+            "ipcbuf_enable_sod: start buf=%ld w_buf_curr=%ld w_buf_next=%ld\n",
+            start_buf,
+            sync_->w_buf_curr,
+            sync_->w_buf_next);
 #endif
 
     /* start_buf must be <= w_buf_next */
     if (start_buf > sync_->w_buf_next) {
-        fprintf(stderr, "ipcbuf_enable_sod: start_buf=%ld > w_buf_next=%ld\n", start_buf,
+        fprintf(stderr,
+                "ipcbuf_enable_sod: start_buf=%ld > w_buf_next=%ld\n",
+                start_buf,
                 sync_->w_buf_next);
         return -1;
     }
 
-    if (start_buf < sod_minbuf()) {
-        fprintf(stderr, "ipcbuf_enable_sod: start_buf=%ld < start_min=%ld\n", start_buf,
-                sod_minbuf());
+    if (start_buf < get_sod_minbuf()) {
+        fprintf(stderr,
+                "ipcbuf_enable_sod: start_buf=%ld < start_min=%ld\n",
+                start_buf,
+                get_sod_minbuf());
         return -1;
     }
 
     /* start_byte must be <= bufsz */
     if (start_byte > sync_->bufsz) {
-        fprintf(stderr, "ipcbuf_enable_sod: start_byte=%ld > bufsz=%ld\n", start_byte, sync_->bufsz);
+        fprintf(stderr,
+                "ipcbuf_enable_sod: start_byte=%ld > bufsz=%ld\n",
+                start_byte,
+                sync_->bufsz);
         return -1;
     }
 
     for (uint64_t iread = 0; iread < sync_->n_readers; iread++) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_enable_sod: decrement SODACK[%ld]=%d\n", iread,
+        fprintf(stderr,
+                "ipcbuf_enable_sod: decrement SODACK[%ld]=%d\n",
+                iread,
                 semctl(semid_data_[iread], JUESMBUF_SODACK_SEM, GETVAL));
 #endif
         if (ipc_semop(semid_data_[iread], JUESMBUF_SODACK_SEM, -1, 0) < 0) {
@@ -750,9 +827,14 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
         sync_->eod[xfer_] = 0;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_enable_sod: xfer=%ld start buf=%ld byte=%ld\n", sync_->w_xfer,
-            sync_->s_buf[xfer_], sync_->s_byte[xfer_]);
-    fprintf(stderr, "ipcbuf_enable_sod: w_buf_curr=%ld w_buf_next=%ld\n", sync_->w_buf_curr,
+    fprintf(stderr,
+            "ipcbuf_enable_sod: xfer=%ld start buf=%ld byte=%ld\n",
+            sync_->w_xfer,
+            sync_->s_buf[xfer_],
+            sync_->s_byte[xfer_]);
+    fprintf(stderr,
+            "ipcbuf_enable_sod: w_buf_curr=%ld w_buf_next=%ld\n",
+            sync_->w_buf_curr,
             sync_->w_buf_next);
 #endif
 
@@ -775,12 +857,15 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
 
     for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_enable_sod: increment full_count[%ld]=%d by %ld\n", iread,
-                __atomic_load_n(&sync_->full_count[iread], __ATOMIC_SEQ_CST), new_bufs);
+        fprintf(stderr,
+                "ipcbuf_enable_sod: increment full_count[%ld]=%d by %ld\n",
+                iread,
+                __atomic_load_n(&sync_->full_count[iread], __ATOMIC_SEQ_CST),
+                new_bufs);
 #endif
         if (new_bufs)
-            __atomic_fetch_add(&sync_->full_count[iread], static_cast<int>(new_bufs),
-                               __ATOMIC_SEQ_CST);
+            __atomic_fetch_add(
+                &sync_->full_count[iread], static_cast<int>(new_bufs), __ATOMIC_SEQ_CST);
     }
 
 #ifdef _DEBUG
@@ -805,7 +890,8 @@ char* IpcBuf::get_next_write()
     // Changing from WRITER to WRITING
     if (state_ == State::WCHANGE) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_get_next_write: WCHANGE->WRITING enable_sod w_buf=%ld\n",
+        fprintf(stderr,
+                "ipcbuf_get_next_write: WCHANGE->WRITING enable_sod w_buf=%ld\n",
                 sync_->w_buf_curr);
 #endif
         if (enable_sod(sync_->w_buf_curr, 0) < 0) {
@@ -830,7 +916,9 @@ char* IpcBuf::get_next_write()
            hasn't yet cleared this buffer slot. */
         for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
 #ifdef _DEBUG
-            fprintf(stderr, "ipcbuf_get_next_write: decrement clear_count[%ld]=%d\n", iread,
+            fprintf(stderr,
+                    "ipcbuf_get_next_write: decrement clear_count[%ld]=%d\n",
+                    iread,
                     __atomic_load_n(&sync_->clear_count[iread], __ATOMIC_SEQ_CST));
 #endif
             atomic_blocking_decrement(&sync_->clear_count[iread]);
@@ -846,7 +934,9 @@ char* IpcBuf::get_next_write()
     sync_->w_buf_next++;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_get_next_write: returning %p\n", static_cast<void*>(buffer_[ibuf]));
+    fprintf(stderr,
+            "ipcbuf_get_next_write: returning %p\n",
+            static_cast<void*>(buffer_[ibuf]));
 #endif
     return buffer_[ibuf];
 }
@@ -900,8 +990,12 @@ int IpcBuf::zero_next_write()
 int IpcBuf::mark_filled(uint64_t nbytes)
 {
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_mark_filled(%lu) w_buf_curr=%lu w_buf_next=%lu state=%s\n", nbytes,
-            sync_->w_buf_curr, sync_->w_buf_next, state_name(state_));
+    fprintf(stderr,
+            "ipcbuf_mark_filled(%lu) w_buf_curr=%lu w_buf_next=%lu state=%s\n",
+            nbytes,
+            sync_->w_buf_curr,
+            sync_->w_buf_next,
+            state_name(state_));
 #endif
 
     /* Must be the designated writer */
@@ -913,7 +1007,9 @@ int IpcBuf::mark_filled(uint64_t nbytes)
     // Increment the buffers written semaphore only if WRITER
     if (state_ == State::WRITER) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_mark_filled: incrementing sync->w_buf_curr=%lu\n", sync_->w_buf_curr);
+        fprintf(stderr,
+                "ipcbuf_mark_filled: incrementing sync->w_buf_curr=%lu\n",
+                sync_->w_buf_curr);
 #endif
         sync_->w_buf_curr++;
         return 0;
@@ -923,12 +1019,14 @@ int IpcBuf::mark_filled(uint64_t nbytes)
     if (state_ == State::WCHANGE || nbytes < sync_->bufsz) {
 #ifdef _DEBUG
         if (state_ == State::WCHANGE)
-            fprintf(stderr, "ipcbuf_mark_filled: end xfer #%ld->%ld\n", sync_->w_xfer, xfer_);
+            fprintf(
+                stderr, "ipcbuf_mark_filled: end xfer #%ld->%ld\n", sync_->w_xfer, xfer_);
 #endif
 
         for (unsigned iread = 0; iread < sync_->n_readers; ++iread) {
 #ifdef _DEBUG
-            fprintf(stderr, "ipcbuf_mark_filled: decrement EODACK=%d\n",
+            fprintf(stderr,
+                    "ipcbuf_mark_filled: decrement EODACK=%d\n",
                     semctl(semid_data_[iread], JUESMBUF_EODACK_SEM, GETVAL));
 #endif
             if (ipc_semop(semid_data_[iread], JUESMBUF_EODACK_SEM, -1, 0) < 0) {
@@ -942,7 +1040,9 @@ int IpcBuf::mark_filled(uint64_t nbytes)
         sync_->eod[xfer_] = 1;
 
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_mark_filled: end buf=%ld byte=%ld\n", sync_->e_buf[xfer_],
+        fprintf(stderr,
+                "ipcbuf_mark_filled: end buf=%ld byte=%ld\n",
+                sync_->e_buf[xfer_],
                 sync_->e_byte[xfer_]);
 #endif
 
@@ -965,20 +1065,27 @@ int IpcBuf::mark_filled(uint64_t nbytes)
     sync_->w_buf_curr++;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_mark_filled: count[%ld]=%u w_buf_curr=%ld\n", ibuf, count_[ibuf],
+    fprintf(stderr,
+            "ipcbuf_mark_filled: count[%ld]=%u w_buf_curr=%ld\n",
+            ibuf,
+            count_[ibuf],
             sync_->w_buf_curr);
 #endif
 
     for (unsigned iread = 0; iread < sync_->n_readers; ++iread) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_mark_filled: increment full_count[%d]=%d\n", iread,
+        fprintf(stderr,
+                "ipcbuf_mark_filled: increment full_count[%d]=%d\n",
+                iread,
                 __atomic_load_n(&sync_->full_count[iread], __ATOMIC_SEQ_CST));
 #endif
         __atomic_fetch_add(&sync_->full_count[iread], 1, __ATOMIC_SEQ_CST);
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_mark_filled DONE w_buf_curr=%lu w_buf_next=%lu\n", sync_->w_buf_curr,
+    fprintf(stderr,
+            "ipcbuf_mark_filled DONE w_buf_curr=%lu w_buf_next=%lu\n",
+            sync_->w_buf_curr,
             sync_->w_buf_next);
 #endif
 
@@ -1006,18 +1113,13 @@ int64_t IpcBuf::tell_write() const
 
 bool IpcBuf::is_writer() const
 {
-    return state_ == State::WRITER || state_ == State::WCHANGE || state_ == State::WRITING;
+    return state_ == State::WRITER || state_ == State::WCHANGE ||
+           state_ == State::WRITING;
 }
 
-bool IpcBuf::is_writing() const
-{
-    return state_ == State::WRITING;
-}
+bool IpcBuf::is_writing() const { return state_ == State::WRITING; }
 
-bool IpcBuf::is_wchange() const
-{
-    return state_ == State::WCHANGE;
-}
+bool IpcBuf::is_wchange() const { return state_ == State::WCHANGE; }
 
 bool IpcBuf::is_reader() const
 {
@@ -1030,135 +1132,101 @@ bool IpcBuf::sod() const
     return state_ == State::READING || state_ == State::RSTOP;
 }
 
-bool IpcBuf::eod() const
-{
-    return state_ == State::RSTOP || state_ == State::VSTOP;
-}
+bool IpcBuf::eod() const { return state_ == State::RSTOP || state_ == State::VSTOP; }
 
 /* ====================================================================
    Property accessors
    ==================================================================== */
 
-uint64_t IpcBuf::nbufs() const
-{
-    return sync_->nbufs;
-}
-uint64_t IpcBuf::bufsz() const
-{
-    return sync_->bufsz;
-}
-int IpcBuf::device_id() const
-{
-    return sync_->on_device_id;
-}
-unsigned IpcBuf::nreaders() const
-{
-    return sync_->n_readers;
-}
+uint64_t IpcBuf::get_nbufs() const { return sync_->nbufs; }
+uint64_t IpcBuf::get_bufsz() const { return sync_->bufsz; }
+int IpcBuf::get_device_id() const { return sync_->on_device_id; }
+unsigned IpcBuf::get_nreaders() const { return sync_->n_readers; }
 
-uint64_t IpcBuf::write_count() const
-{
-    return sync_->w_buf_curr;
-}
+uint64_t IpcBuf::get_write_count() const { return sync_->w_buf_curr; }
 
-uint64_t IpcBuf::write_index() const
-{
-    return sync_->w_buf_curr % sync_->nbufs;
-}
+uint64_t IpcBuf::get_write_index() const { return sync_->w_buf_curr % sync_->nbufs; }
 
-uint64_t IpcBuf::write_byte_xfer() const
-{
-    return sync_->s_byte[xfer_];
-}
+uint64_t IpcBuf::get_write_byte_xfer() const { return sync_->s_byte[xfer_]; }
 
-uint64_t IpcBuf::write_count_xfer() const
-{
-    return sync_->w_xfer;
-}
+uint64_t IpcBuf::get_write_count_xfer() const { return sync_->w_xfer; }
 
-uint64_t IpcBuf::read_count() const
-{
-    return sync_->r_bufs[0];
-}
+uint64_t IpcBuf::get_read_count() const { return sync_->r_bufs[0]; }
 
-uint64_t IpcBuf::read_count_iread(unsigned iread) const
-{
-    return sync_->r_bufs[iread];
-}
+uint64_t IpcBuf::get_read_count_iread(unsigned iread) const { return sync_->r_bufs[iread]; }
 
-uint64_t IpcBuf::read_index() const
-{
-    return sync_->r_bufs[0] % sync_->nbufs;
-}
+uint64_t IpcBuf::get_read_index() const { return sync_->r_bufs[0] % sync_->nbufs; }
 
-uint64_t IpcBuf::nclear() const
+uint64_t IpcBuf::get_nclear() const
 {
     if (iread_ >= 0)
-        return nclear_iread(iread_);
-    return nclear_iread(0);
+        return get_nclear_iread(iread_);
+    return get_nclear_iread(0);
 }
 
-uint64_t IpcBuf::nclear_iread(int iread) const
+uint64_t IpcBuf::get_nclear_iread(int iread) const
 {
-    return static_cast<uint64_t>(__atomic_load_n(&sync_->clear_count[iread], __ATOMIC_SEQ_CST));
+    return static_cast<uint64_t>(
+        __atomic_load_n(&sync_->clear_count[iread], __ATOMIC_SEQ_CST));
 }
 
-uint64_t IpcBuf::nfull() const
-{
-    if (iread_ >= 0)
-        return nfull_iread(iread_);
-    return nfull_iread(0);
-}
-
-uint64_t IpcBuf::nfull_iread(int iread) const
-{
-    return static_cast<uint64_t>(__atomic_load_n(&sync_->full_count[iread], __ATOMIC_SEQ_CST));
-}
-
-uint64_t IpcBuf::sodack() const
+uint64_t IpcBuf::get_nfull() const
 {
     if (iread_ >= 0)
-        return sodack_iread(iread_);
-    return sodack_iread(0);
+        return get_nfull_iread(iread_);
+    return get_nfull_iread(0);
 }
 
-uint64_t IpcBuf::sodack_iread(int iread) const
+uint64_t IpcBuf::get_nfull_iread(int iread) const
+{
+    return static_cast<uint64_t>(
+        __atomic_load_n(&sync_->full_count[iread], __ATOMIC_SEQ_CST));
+}
+
+uint64_t IpcBuf::get_sodack() const
+{
+    if (iread_ >= 0)
+        return get_sodack_iread(iread_);
+    return get_sodack_iread(0);
+}
+
+uint64_t IpcBuf::get_sodack_iread(int iread) const
 {
     int val = semctl(semid_data_[iread], JUESMBUF_SODACK_SEM, GETVAL);
     return (val >= 0) ? static_cast<uint64_t>(val) : static_cast<uint64_t>(val);
 }
 
-uint64_t IpcBuf::eodack() const
+uint64_t IpcBuf::get_eodack() const
 {
     if (iread_ >= 0)
-        return eodack_iread(iread_);
-    return eodack_iread(0);
+        return get_eodack_iread(iread_);
+    return get_eodack_iread(0);
 }
 
-uint64_t IpcBuf::eodack_iread(int iread) const
+uint64_t IpcBuf::get_eodack_iread(int iread) const
 {
     int val = semctl(semid_data_[iread], JUESMBUF_EODACK_SEM, GETVAL);
     return (val >= 0) ? static_cast<uint64_t>(val) : static_cast<uint64_t>(val);
 }
 
-int IpcBuf::reader_conn() const
+int IpcBuf::get_reader_conn() const
 {
     if (iread_ >= 0)
-        return reader_conn_iread(iread_);
-    return reader_conn_iread(0);
+        return get_reader_conn_iread(iread_);
+    return get_reader_conn_iread(0);
 }
 
-int IpcBuf::reader_conn_iread(int iread) const
+int IpcBuf::get_reader_conn_iread(int iread) const
 {
     return semctl(semid_data_[iread], JUESMBUF_READER_CONN_SEM, GETVAL);
 }
 
-int IpcBuf::read_sem_count() const
+int IpcBuf::get_read_sem_count() const
 {
     return semctl(semid_connect_, JUESMBUF_READ_SEM, GETVAL);
 }
 
-int IpcBuf::write_sem_count() const
+int IpcBuf::get_write_sem_count() const
 {
     return semctl(semid_connect_, JUESMBUF_WRITE_SEM, GETVAL);
 }
@@ -1283,8 +1351,12 @@ uint64_t IpcBuf::set_soclock_buf()
 uint64_t IpcBuf::tell(uint64_t bufnum) const
 {
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_tell: bufnum=%lu xfer=%lu, s_buf=%lu s_byte=%lu\n", bufnum, xfer_,
-            sync_->s_buf[xfer_], sync_->s_byte[xfer_]);
+    fprintf(stderr,
+            "ipcbuf_tell: bufnum=%lu xfer=%lu, s_buf=%lu s_byte=%lu\n",
+            bufnum,
+            xfer_,
+            sync_->s_buf[xfer_],
+            sync_->s_byte[xfer_]);
 #endif
 
     if (bufnum <= sync_->s_buf[xfer_])
@@ -1312,7 +1384,8 @@ int IpcBuf::lock_read()
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_lock_read: decrement READ=%d\n",
+    fprintf(stderr,
+            "ipcbuf_lock_read: decrement READ=%d\n",
             semctl(semid_connect_, JUESMBUF_READ_SEM, GETVAL));
 #endif
 
@@ -1351,15 +1424,20 @@ int IpcBuf::lock_read()
     for (unsigned iread = 0; (iread_ == -1) && (iread < sync_->n_readers); ++iread) {
         unsigned oldest_iread = xfers_pos[iread];
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_lock_read: BEFORE decrement [%d] READER_CONN=%d\n", oldest_iread,
+        fprintf(stderr,
+                "ipcbuf_lock_read: BEFORE decrement [%d] READER_CONN=%d\n",
+                oldest_iread,
                 semctl(semid_data_[oldest_iread], JUESMBUF_READER_CONN_SEM, GETVAL));
 #endif
         // Try to decrement the reader connected semaphore for this reader
-        if (ipc_semop(semid_data_[oldest_iread], JUESMBUF_READER_CONN_SEM, -1,
+        if (ipc_semop(semid_data_[oldest_iread],
+                      JUESMBUF_READER_CONN_SEM,
+                      -1,
                       IPC_NOWAIT | SEM_UNDO) < 0) {
             if (errno == EAGAIN) {
 #ifdef _DEBUG
-                fprintf(stderr, "ipcbuf_lock_read: skipping oldest_read=%d\n", oldest_iread);
+                fprintf(
+                    stderr, "ipcbuf_lock_read: skipping oldest_read=%d\n", oldest_iread);
 #endif
             } else {
                 fprintf(stderr, "ipcbuf_lock_read: error decrement READER_CONN\n");
@@ -1381,7 +1459,8 @@ int IpcBuf::lock_read()
 
     // To facilitate a reader connecting to an XFER that already has SOD raised
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_lock_read: r_states[%d]=%d\n", iread_, sync_->r_states[iread_]);
+    fprintf(
+        stderr, "ipcbuf_lock_read: r_states[%d]=%d\n", iread_, sync_->r_states[iread_]);
 #endif
 
     if (sync_->r_states[iread_] == static_cast<int>(State::DISCONNECTED))
@@ -1393,8 +1472,11 @@ int IpcBuf::lock_read()
     xfer_ = sync_->r_xfers[iread_] % JUESMBUF_XFERS;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_lock_read: xfer=%ld start buf=%ld byte=%ld\n", sync_->r_xfers[iread_],
-            sync_->s_buf[xfer_], sync_->s_byte[xfer_]);
+    fprintf(stderr,
+            "ipcbuf_lock_read: xfer=%ld start buf=%ld byte=%ld\n",
+            sync_->r_xfers[iread_],
+            sync_->s_buf[xfer_],
+            sync_->s_byte[xfer_]);
 #endif
 
     return 0;
@@ -1417,7 +1499,9 @@ int IpcBuf::unlock_read()
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_unlock_read[%d]: increment READER_CONN=%d\n", iread_,
+    fprintf(stderr,
+            "ipcbuf_unlock_read[%d]: increment READER_CONN=%d\n",
+            iread_,
             semctl(semid_data_[iread_], JUESMBUF_READER_CONN_SEM, GETVAL));
 #endif
 
@@ -1427,7 +1511,9 @@ int IpcBuf::unlock_read()
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_unlock_read[%d]: increment READ=%d\n", iread_,
+    fprintf(stderr,
+            "ipcbuf_unlock_read[%d]: increment READ=%d\n",
+            iread_,
             semctl(semid_connect_, JUESMBUF_READ_SEM, GETVAL));
 #endif
 
@@ -1443,7 +1529,10 @@ int IpcBuf::unlock_read()
     sync_->s_buf[xfer_] = sync_->r_bufs[iread_];
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_unlock_read[%d]: r_states[%d]=%d\n", iread_, iread_,
+    fprintf(stderr,
+            "ipcbuf_unlock_read[%d]: r_states[%d]=%d\n",
+            iread_,
+            iread_,
             sync_->r_states[iread_]);
 #endif
     iread_ = -1;
@@ -1459,91 +1548,108 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 {
     uint64_t start_byte = 0;
     uint64_t ibuf_val = UINT64_MAX;
-    unsigned iread = static_cast<unsigned>(id->iread());
+    unsigned iread = static_cast<unsigned>(id->get_iread());
 
     if (id->eod())
         return nullptr;
 
     if (id->is_reader()) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_get_next_read: decrement[%d] full_count=%d\n", iread,
-                __atomic_load_n(&id->sync_ptr()->full_count[iread], __ATOMIC_SEQ_CST));
+        fprintf(stderr,
+                "ipcbuf_get_next_read: decrement[%d] full_count=%d\n",
+                iread,
+                __atomic_load_n(&id->get_sync_ptr()->full_count[iread], __ATOMIC_SEQ_CST));
 #endif
         // Block until full_count > 0, then atomically decrement
-        atomic_blocking_decrement(&id->sync_ptr()->full_count[iread]);
+        atomic_blocking_decrement(&id->get_sync_ptr()->full_count[iread]);
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_get_next_read: decrement[%d] full_count worked!\n", iread);
+        fprintf(
+            stderr, "ipcbuf_get_next_read: decrement[%d] full_count worked!\n", iread);
 #endif
 
-        if (id->state() == State::READER) {
-            id->set_xfer(id->sync_ptr()->r_xfers[iread] % JUESMBUF_XFERS);
+        if (id->get_state() == State::READER) {
+            id->set_xfer(id->get_sync_ptr()->r_xfers[iread] % JUESMBUF_XFERS);
 
 #ifdef _DEBUG
-            fprintf(stderr, "ipcbuf_get_next_read: xfer=%ld start buf=%ld byte=%ld\n",
-                    id->sync_ptr()->r_xfers[iread], id->sync_ptr()->s_buf[id->xfer()],
-                    id->sync_ptr()->s_byte[id->xfer()]);
+            fprintf(stderr,
+                    "ipcbuf_get_next_read: xfer=%ld start buf=%ld byte=%ld\n",
+                    id->get_sync_ptr()->r_xfers[iread],
+                    id->get_sync_ptr()->s_buf[id->get_xfer()],
+                    id->get_sync_ptr()->s_byte[id->get_xfer()]);
 #endif
 
             id->set_state(State::READING);
-            id->sync_ptr()->r_states[iread] = static_cast<int>(State::READING);
+            id->get_sync_ptr()->r_states[iread] = static_cast<int>(State::READING);
 
-            id->sync_ptr()->r_bufs[iread] = id->sync_ptr()->s_buf[id->xfer()];
-            start_byte = id->sync_ptr()->s_byte[id->xfer()];
+            id->get_sync_ptr()->r_bufs[iread] = id->get_sync_ptr()->s_buf[id->get_xfer()];
+            start_byte = id->get_sync_ptr()->s_byte[id->get_xfer()];
 
 #ifdef _DEBUG
-            fprintf(stderr, "ipcbuf_get_next_read: increment SODACK=%d\n",
-                    semctl(id->semid_data_at(iread), JUESMBUF_SODACK_SEM, GETVAL));
+            fprintf(stderr,
+                    "ipcbuf_get_next_read: increment SODACK=%d\n",
+                    semctl(id->get_semid_data_at(iread), JUESMBUF_SODACK_SEM, GETVAL));
 #endif
 
             /* Increment the start-of-data acknowledgement semaphore */
-            if (ipc_semop(id->semid_data_at(iread), JUESMBUF_SODACK_SEM, 1, flag) < 0) {
+            if (ipc_semop(id->get_semid_data_at(iread), JUESMBUF_SODACK_SEM, 1, flag) < 0) {
                 fprintf(stderr, "ipcbuf_get_next_read: error increment SODACK\n");
                 return nullptr;
             }
         }
-        ibuf_val = id->sync_ptr()->r_bufs[iread];
+        ibuf_val = id->get_sync_ptr()->r_bufs[iread];
 
     } else {
 #ifdef _DEBUG
         fprintf(stderr, "ipcbuf_get_next_read: not reader\n");
 #endif
         iread = 0;
-        if (id->state() == State::VIEWER) {
+        if (id->get_state() == State::VIEWER) {
 #ifdef _DEBUG
-            fprintf(stderr, "ipcbuf_get_next_read: start viewing xfer=%ld start buf=%ld byte=%ld\n",
-                    id->sync_ptr()->r_xfers[iread], id->sync_ptr()->s_buf[id->xfer()],
-                    id->sync_ptr()->s_byte[id->xfer()]);
+            fprintf(
+                stderr,
+                "ipcbuf_get_next_read: start viewing xfer=%ld start buf=%ld byte=%ld\n",
+                id->get_sync_ptr()->r_xfers[iread],
+                id->get_sync_ptr()->s_buf[id->get_xfer()],
+                id->get_sync_ptr()->s_byte[id->get_xfer()]);
 #endif
-            id->set_xfer(id->sync_ptr()->r_xfers[iread] % JUESMBUF_XFERS);
+            id->set_xfer(id->get_sync_ptr()->r_xfers[iread] % JUESMBUF_XFERS);
             id->set_state(State::VIEWING);
 
-            id->set_viewbuf(id->sync_ptr()->s_buf[id->xfer()]);
-            start_byte = id->sync_ptr()->s_byte[id->xfer()];
+            id->set_viewbuf(id->get_sync_ptr()->s_buf[id->get_xfer()]);
+            start_byte = id->get_sync_ptr()->s_byte[id->get_xfer()];
 
             /* Viewer seek to the end of data */
-            if (id->sync_ptr()->w_buf_curr > id->viewbuf() + 1) {
+            if (id->get_sync_ptr()->w_buf_curr > id->get_viewbuf() + 1) {
 #ifdef _DEBUG
                 fprintf(stderr, "ipcbuf_get_next_read: viewer seek to end of data\n");
 #endif
-                id->set_viewbuf(id->sync_ptr()->w_buf_curr - 1);
+                id->set_viewbuf(id->get_sync_ptr()->w_buf_curr - 1);
                 start_byte = 0;
             }
         }
 
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_get_next_read: sync->w_buf_curr=%ld viewbuf=%ld\n",
-                id->sync_ptr()->w_buf_curr, id->viewbuf());
+        fprintf(stderr,
+                "ipcbuf_get_next_read: sync->w_buf_curr=%ld viewbuf=%ld\n",
+                id->get_sync_ptr()->w_buf_curr,
+                id->get_viewbuf());
 #endif
 
         /* Viewers wait until w_buf_curr is incremented without semaphore ops */
-        while (id->sync_ptr()->w_buf_curr <= id->viewbuf()) {
+        while (id->get_sync_ptr()->w_buf_curr <= id->get_viewbuf()) {
 #ifdef _DEBUG
-            fprintf(stderr, "ipcbuf_get_next_read: sync->eod[%ld]=%d r_bufs[%d]=%ld e_buf[%ld]=%ld\n",
-                    id->xfer(), id->sync_ptr()->eod[id->xfer()], iread,
-                    id->sync_ptr()->r_bufs[iread], id->xfer(), id->sync_ptr()->e_buf[id->xfer()]);
+            fprintf(
+                stderr,
+                "ipcbuf_get_next_read: sync->eod[%ld]=%d r_bufs[%d]=%ld e_buf[%ld]=%ld\n",
+                id->get_xfer(),
+                id->get_sync_ptr()->eod[id->get_xfer()],
+                iread,
+                id->get_sync_ptr()->r_bufs[iread],
+                id->get_xfer(),
+                id->get_sync_ptr()->e_buf[id->get_xfer()]);
 #endif
-            if (id->sync_ptr()->eod[id->xfer()] && id->sync_ptr()->r_bufs[iread] &&
-                id->sync_ptr()->r_bufs[iread] == id->sync_ptr()->e_buf[id->xfer()]) {
+            if (id->get_sync_ptr()->eod[id->get_xfer()] && id->get_sync_ptr()->r_bufs[iread] &&
+                id->get_sync_ptr()->r_bufs[iread] == id->get_sync_ptr()->e_buf[id->get_xfer()]) {
                 id->set_state(State::VSTOP);
                 break;
             }
@@ -1551,34 +1657,36 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
             float_sleep(0.1);
         }
 
-        if (id->viewbuf() + id->sync_ptr()->nbufs < id->sync_ptr()->w_buf_curr) {
-            id->set_viewbuf(id->sync_ptr()->w_buf_curr - id->sync_ptr()->nbufs + 1);
+        if (id->get_viewbuf() + id->get_sync_ptr()->nbufs < id->get_sync_ptr()->w_buf_curr) {
+            id->set_viewbuf(id->get_sync_ptr()->w_buf_curr - id->get_sync_ptr()->nbufs + 1);
         }
 
-        ibuf_val = id->viewbuf();
-        id->set_viewbuf(id->viewbuf() + 1);
+        ibuf_val = id->get_viewbuf();
+        id->set_viewbuf(id->get_viewbuf() + 1);
 
 #ifdef _DEBUG
         fprintf(stderr, "ipcbuf_get_next_read: ibuf=%ld\n", ibuf_val);
 #endif
     }
-    ibuf_val %= id->sync_ptr()->nbufs;
+    ibuf_val %= id->get_sync_ptr()->nbufs;
 
     if (bytes) {
-        if (id->sync_ptr()->eod[id->xfer()] &&
-            id->sync_ptr()->r_bufs[iread] == id->sync_ptr()->e_buf[id->xfer()]) {
-            *bytes = id->sync_ptr()->e_byte[id->xfer()] - start_byte;
+        if (id->get_sync_ptr()->eod[id->get_xfer()] &&
+            id->get_sync_ptr()->r_bufs[iread] == id->get_sync_ptr()->e_buf[id->get_xfer()]) {
+            *bytes = id->get_sync_ptr()->e_byte[id->get_xfer()] - start_byte;
         } else {
-            *bytes = id->sync_ptr()->bufsz - start_byte;
+            *bytes = id->get_sync_ptr()->bufsz - start_byte;
         }
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_get_next_read: returning ptr=%p + %lu\n",
-            static_cast<void*>(id->buffer_ptr(ibuf_val)), start_byte);
+    fprintf(stderr,
+            "ipcbuf_get_next_read: returning ptr=%p + %lu\n",
+            static_cast<void*>(id->get_buffer_ptr(ibuf_val)),
+            start_byte);
 #endif
 
-    return id->buffer_ptr(ibuf_val) + start_byte;
+    return id->get_buffer_ptr(ibuf_val) + start_byte;
 }
 
 char* IpcBuf::get_next_read(uint64_t* bytes)
@@ -1609,8 +1717,11 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
     xfer_ = sync_->r_xfers[iread] % JUESMBUF_XFERS;
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_get_next_readable: xfer=%ld start buf=%ld byte=%ld\n",
-            sync_->r_xfers[iread], sync_->s_buf[xfer_], sync_->s_byte[xfer_]);
+    fprintf(stderr,
+            "ipcbuf_get_next_readable: xfer=%ld start buf=%ld byte=%ld\n",
+            sync_->r_xfers[iread],
+            sync_->s_buf[xfer_],
+            sync_->s_byte[xfer_]);
 #endif
 
     viewbuf_ = sync_->s_buf[xfer_];
@@ -1625,7 +1736,9 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_get_next_readable: viewbuf=%lu sync->w_buf_curr=%lu\n", viewbuf_,
+    fprintf(stderr,
+            "ipcbuf_get_next_readable: viewbuf=%lu sync->w_buf_curr=%lu\n",
+            viewbuf_,
             sync_->w_buf_curr);
 #endif
 
@@ -1635,7 +1748,12 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
         fprintf(stderr,
                 "ipcbuf_get_next_readable: w_buf_curr=%lu eod[%ld]=%d "
                 "r_bufs[%d]=%ld e_buf[%ld]=%ld\n",
-                sync_->w_buf_curr, xfer_, sync_->eod[xfer_], iread, sync_->r_bufs[iread], xfer_,
+                sync_->w_buf_curr,
+                xfer_,
+                sync_->eod[xfer_],
+                iread,
+                sync_->r_bufs[iread],
+                xfer_,
                 sync_->e_buf[xfer_]);
 #endif
         if (interrupt && *interrupt) {
@@ -1655,7 +1773,9 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
             fprintf(stderr,
                     "ipcbuf_get_next_readable: xfer=%d EOD=true "
                     "r_buf=%ld == e_buf=%ld\n",
-                    static_cast<int>(xfer_), sync_->r_bufs[iread], sync_->e_buf[xfer_]);
+                    static_cast<int>(xfer_),
+                    sync_->r_bufs[iread],
+                    sync_->e_buf[xfer_]);
 #endif
             *bytes = sync_->e_byte[xfer_] - start_byte;
         } else {
@@ -1664,8 +1784,11 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_get_next_readable: returning ptr=%p + %lu bytes=%lu\n",
-            static_cast<void*>(buffer_[ibuf_val]), start_byte, bytes ? *bytes : 0UL);
+    fprintf(stderr,
+            "ipcbuf_get_next_readable: returning ptr=%p + %lu bytes=%lu\n",
+            static_cast<void*>(buffer_[ibuf_val]),
+            start_byte,
+            bytes ? *bytes : 0UL);
 #endif
 
     return buffer_[ibuf_val] + start_byte;
@@ -1683,7 +1806,9 @@ int IpcBuf::mark_cleared()
     }
 
 #ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_mark_cleared: increment clear_count[%d]=%d\n", iread_,
+    fprintf(stderr,
+            "ipcbuf_mark_cleared: increment clear_count[%d]=%d\n",
+            iread_,
             __atomic_load_n(&sync_->clear_count[iread_], __ATOMIC_SEQ_CST));
 #endif
 
@@ -1691,8 +1816,10 @@ int IpcBuf::mark_cleared()
 
     if (sync_->eod[xfer_] && sync_->r_bufs[iread_] == sync_->e_buf[xfer_]) {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_mark_cleared: increment EODACK=%d; clear_count[%d]=%d\n",
-                semctl(semid_data_[iread_], JUESMBUF_EODACK_SEM, GETVAL), iread_,
+        fprintf(stderr,
+                "ipcbuf_mark_cleared: increment EODACK=%d; clear_count[%d]=%d\n",
+                semctl(semid_data_[iread_], JUESMBUF_EODACK_SEM, GETVAL),
+                iread_,
                 __atomic_load_n(&sync_->clear_count[iread_], __ATOMIC_SEQ_CST));
 #endif
 
@@ -1708,7 +1835,8 @@ int IpcBuf::mark_cleared()
         }
     } else {
 #ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_mark_cleared: increment r_buf=%ld\n", sync_->r_bufs[iread_]);
+        fprintf(
+            stderr, "ipcbuf_mark_cleared: increment r_buf=%ld\n", sync_->r_bufs[iread_]);
 #endif
         sync_->r_bufs[iread_]++;
     }

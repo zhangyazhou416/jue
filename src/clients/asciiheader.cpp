@@ -64,15 +64,9 @@ void jue::AsciiHeader::resize(uint32_t new_size)
     }
 }
 
-uint32_t jue::AsciiHeader::get_header_size() const
-{
-    return header_size;
-}
+uint32_t jue::AsciiHeader::get_header_size() const { return header_size; }
 
-uint32_t jue::AsciiHeader::get_header_length() const
-{
-    return strlen(header);
-}
+uint32_t jue::AsciiHeader::get_header_length() const { return strlen(header); }
 
 void jue::AsciiHeader::load_from_file(const char* filename)
 {
@@ -268,7 +262,8 @@ uint64_t jue::AsciiHeader::get_size_fd(int fd)
     uint32_t hdr_size = -1;
     char* header = (char*)malloc(DEFAULT_HEADER_SIZE + 1);
     if (!header) {
-        fprintf(stderr, "jue::AsciiHeader::get_size_fd() failed to allocate %d bytes\n",
+        fprintf(stderr,
+                "jue::AsciiHeader::get_size_fd() failed to allocate %d bytes\n",
                 DEFAULT_HEADER_SIZE + 1);
     } else {
         /* seek to start of file */
@@ -277,11 +272,13 @@ uint64_t jue::AsciiHeader::get_size_fd(int fd)
         /* read the header */
         uint32_t ret = read(fd, header, DEFAULT_HEADER_SIZE);
         if (ret != DEFAULT_HEADER_SIZE) {
-            fprintf(stderr, "jue::AsciiHeader::get_size_fd() failed read %d bytes from file\n",
+            fprintf(stderr,
+                    "jue::AsciiHeader::get_size_fd() failed read %d bytes from file\n",
                     DEFAULT_HEADER_SIZE + 1);
         } else {
             /* check the actual HDR_SZIE in the header */
-            if (jue::AsciiHeader::header_get(header, "HDR_SIZE", "%ld", &hdr_size) != -1) {
+            if (jue::AsciiHeader::header_get(header, "HDR_SIZE", "%ld", &hdr_size) !=
+                -1) {
                 hdr_size = -1;
             }
         }
@@ -294,7 +291,10 @@ uint64_t jue::AsciiHeader::get_size_fd(int fd)
     return hdr_size;
 }
 
-int jue::AsciiHeader::header_get(const char* static_hdr, const char* keyword, const char* format, ...)
+int jue::AsciiHeader::header_get(const char* static_hdr,
+                                 const char* keyword,
+                                 const char* format,
+                                 ...)
 {
     va_list arg;
 
@@ -350,7 +350,10 @@ long jue::AsciiHeader::fileread(const char* filename, char* buffer, unsigned buf
     long fsize = filesize(filename);
 
     if (fsize < 0) {
-        fprintf(stderr, "jue::AsciiHeader::fileread() filesize(%s) %s\n", filename, strerror(errno));
+        fprintf(stderr,
+                "jue::AsciiHeader::fileread() filesize(%s) %s\n",
+                filename,
+                strerror(errno));
         return -1;
     }
 
@@ -361,7 +364,10 @@ long jue::AsciiHeader::fileread(const char* filename, char* buffer, unsigned buf
 
     fptr = fopen(filename, "r");
     if (!fptr) {
-        fprintf(stderr, "jue::AsciiHeader::fileread() fopen(%s) %s\n", filename, strerror(errno));
+        fprintf(stderr,
+                "jue::AsciiHeader::fileread() fopen(%s) %s\n",
+                filename,
+                strerror(errno));
         fclose(fptr);
         return -1;
     }
@@ -385,7 +391,9 @@ long jue::AsciiHeader::header_read(const char* filename, char* buffer, unsigned 
     long fsize = filesize(filename);
 
     if (fsize < 0) {
-        fprintf(stderr, "jue::AsciiHeader::header_read() filesize(%s) %s\n", filename,
+        fprintf(stderr,
+                "jue::AsciiHeader::header_read() filesize(%s) %s\n",
+                filename,
                 strerror(errno));
         return -1;
     }
@@ -397,7 +405,10 @@ long jue::AsciiHeader::header_read(const char* filename, char* buffer, unsigned 
 
     fptr = fopen(filename, "r");
     if (!fptr) {
-        fprintf(stderr, "jue::AsciiHeader::header_read() fopen(%s) %s\n", filename, strerror(errno));
+        fprintf(stderr,
+                "jue::AsciiHeader::header_read() fopen(%s) %s\n",
+                filename,
+                strerror(errno));
         fclose(fptr);
         return -1;
     }

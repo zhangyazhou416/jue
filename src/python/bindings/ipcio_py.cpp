@@ -1,0 +1,387 @@
+#include "pybind11/pybind11.h"
+#include "smbuf/ipcio.hpp"
+
+namespace py = pybind11;
+using namespace jue;
+
+namespace {
+
+/// Helper: create a memoryview from a raw pointer + size using the Python C API.
+/// Returns a 1-D contiguous memoryview with format "B" (unsigned byte).
+inline py::object make_memoryview(char* ptr, uint64_t size, bool writable)
+{
+    if (!ptr)
+        return py::none();
+    int flags = writable ? PyBUF_WRITE : PyBUF_READ;
+    PyObject* mv = PyMemoryView_FromMemory(ptr, static_cast<Py_ssize_t>(size), flags);
+    if (!mv)
+        throw py::error_already_set();
+    return py::reinterpret_steal<py::object>(mv);
+}
+
+} // anonymous namespace
+
+void bind_ipcio(py::module_& m)
+{
+    // ====================================================================
+    // IpcIO — streaming I/O on top of IpcBuf
+    // ====================================================================
+    py::class_<IpcIO, IpcBuf>(m, "IpcIO", R"pbdoc(
+        Streaming I/O layer on top of an :class:`IpcBuf` ring buffer.
+
+        Inherits all methods and properties of :class:`IpcBuf`.  Adds
+        file-like :meth:`write`, :meth:`read`, :meth:`seek`, and :meth:`tell`,
+        plus high-level context helpers (:meth:`begin_writing` /
+        :meth:`end_writing`, :meth:`begin_reading` / :meth:`end_reading`).
+
+        .. rubric:: Writer example
+
+        >>> io = jue.IpcIO()
+        >>> io.create(key, nbufs=64, bufsz=4096, num_readers=2)
+        >>> io.begin_writing()
+        >>> io.write(b"Hello, shared memory!")
+        >>> io.end_writing()
+        >>> io.destroy()
+
+        .. rubric:: Reader example
+
+        >>> io = jue.IpcIO()
+        >>> io.connect(key)
+        >>> io.begin_reading()
+        >>> data = io.read(4096)
+        >>> io.end_reading()
+        >>> io.disconnect()
+
+        .. note::
+
+            Like :class:`IpcBuf`, this class is **move-only** — it cannot be
+            copied because System V shared memory and semaphore resources are
+            unique.
+    )pbdoc")
+        // ---- construction --------------------------------------------
+        .def(py::init<>(),
+             R"pbdoc(Create an unconnected IpcIO. Call :meth:`create` or :meth:`connect` next.)pbdoc")
+
+        // ---- lifetime: create / connect / disconnect / destroy --------
+        // Override bindings for IpcIO's own implementations.
+        .def("create",
+             &IpcIO::create,
+             py::arg("key"),
+             py::arg("nbufs"),
+             py::arg("bufsz"),
+             py::arg("num_readers"),
+             py::arg("device_id") = -1,
+             py::arg("shm_flags") = 0,
+             R"pbdoc(
+                 Create a new ring buffer in shared memory.
+
+                 Args:
+                     key: System V IPC key (integer).
+                     nbufs: Number of buffer slots in the ring.
+                     bufsz: Size of each buffer slot in bytes.
+                     num_readers: Number of concurrent reader processes.
+                     device_id: CUDA device id, or -1 (default) for host memory.
+                     shm_flags: Extra ``shmget`` flags (e.g. ``SHM_HUGETLB``).
+                 Returns:
+                     0 on success, -1 on error.
+             )pbdoc")
+        .def("connect",
+             &IpcIO::connect,
+             py::arg("key"),
+             R"pbdoc(
+                 Connect to an existing ring buffer.
+
+                 Args:
+                     key: System V IPC key that was used to create the buffer.
+                 Returns:
+                     0 on success, -1 on error.
+             )pbdoc")
+        .def("disconnect",
+             &IpcIO::disconnect,
+             R"pbdoc(
+                 Detach from shared memory **without** destroying IPC resources.
+                 Returns the IpcIO to DISCONNECTED state.
+             )pbdoc")
+        .def("destroy",
+             &IpcIO::destroy,
+             R"pbdoc(
+                 Destroy the ring buffer: remove semaphores, detach and mark
+                 shared memory segments for removal.
+             )pbdoc")
+
+        // ---- Open / Close ----------------------------------------------
+        .def("open",
+             &IpcIO::open,
+             py::arg("rdwrt"),
+             R"pbdoc(
+                 Open the I/O stream for reading or writing.
+
+                 Args:
+                     rdwrt: Mode character — ``'r'`` (inactive reader), ``'R'``
+                            (active reader), ``'w'`` (inactive writer), or
+                            ``'W'`` (active writer).
+                 Returns:
+                     0 on success, -1 on error.
+             )pbdoc")
+        .def("close",
+             &IpcIO::close,
+             R"pbdoc(Close the I/O stream and release the lock.)pbdoc")
+        .def("stop",
+             &IpcIO::stop,
+             R"pbdoc(Stop writing (signal EOD) without releasing the writer lock.)pbdoc")
+        .def_property_readonly("is_open",
+                               &IpcIO::is_open,
+                               "``True`` when the I/O stream is currently open.")
+
+        // ---- Simplified single-writer / multi-reader API ----------------
+        .def("begin_writing",
+             &IpcIO::begin_writing,
+             R"pbdoc(
+                 Lock as writer, register SOD, and prepare for streaming writes.
+
+                 Convenience wrapper around ``open('W')`` + ``start(0)``.
+                 Returns 0 on success, -1 on error.
+             )pbdoc")
+        .def("end_writing",
+             &IpcIO::end_writing,
+             R"pbdoc(
+                 Signal EOD (if writing), finalise the current buffer, and unlock.
+
+                 Convenience wrapper around ``stop()`` + ``close()``.
+                 Returns 0 on success, -1 on error.
+             )pbdoc")
+        .def("begin_reading",
+             &IpcIO::begin_reading,
+             R"pbdoc(
+                 Lock as reader, wait for SOD, and prepare for streaming reads.
+
+                 Convenience wrapper around ``open('R')``.
+                 Returns 0 on success, -1 on error.
+             )pbdoc")
+        .def("end_reading",
+             &IpcIO::end_reading,
+             R"pbdoc(
+                 Unlock the reader.
+
+                 Convenience wrapper around ``close()``.
+                 Returns 0 on success, -1 on error.
+             )pbdoc")
+
+        // ---- Start of data ----------------------------------------------
+        .def("start",
+             &IpcIO::start,
+             py::arg("byte"),
+             R"pbdoc(
+                 Mark the start of a data transfer at the given byte offset.
+
+                 Args:
+                     byte: Byte offset (usually 0).
+             )pbdoc")
+        .def("sod_minimum",
+             &IpcIO::sod_minimum,
+             R"pbdoc(
+                 Return the minimum buffer position allowed for a new start-of-data,
+                 or 0 if no prior SOD was registered.
+             )pbdoc")
+
+        // ---- Space queries ----------------------------------------------
+        .def("space_left",
+             &IpcIO::space_left,
+             R"pbdoc(
+                 Return the number of bytes available for writing before the ring
+                 buffer is full, or -1 on error.
+             )pbdoc")
+        .def("percent_full",
+             &IpcIO::percent_full,
+             R"pbdoc(
+                 Return the ring buffer fullness as a percentage (0.0 – 100.0),
+                 or -1.0 on error.
+             )pbdoc")
+
+        // ---- Streaming I/O ----------------------------------------------
+        .def(
+            "write",
+            [](IpcIO& io, py::buffer b) -> int64_t {
+                py::buffer_info info = b.request();
+                char* ptr = static_cast<char*>(info.ptr);
+                auto bytes = static_cast<uint64_t>(info.size * info.itemsize);
+                int64_t n;
+                {
+                    py::gil_scoped_release release;
+                    n = io.write(ptr, bytes);
+                }
+                return n;
+            },
+            py::arg("data"),
+            R"pbdoc(
+                 Write data into the ring buffer.
+
+                 Args:
+                     data: A bytes-like object (``bytes``, ``bytearray``,
+                           ``memoryview``, or any object supporting the buffer
+                           protocol).
+                 Returns:
+                     Number of bytes written, or -1 on error.
+
+                 .. note::
+
+                     The GIL is released while waiting for buffer space, so
+                     other Python threads can run during the wait.
+             )pbdoc")
+        .def(
+            "read",
+            [](IpcIO& io, uint64_t bytes) -> py::object {
+                if (bytes == 0)
+                    return py::bytes("");
+                std::string buf(bytes, '\0');
+                int64_t n;
+                {
+                    py::gil_scoped_release release;
+                    n = io.read(&buf[0], bytes);
+                }
+                if (n < 0)
+                    return py::none();
+                return py::bytes(buf.data(), static_cast<size_t>(n));
+            },
+            py::arg("nbytes"),
+            R"pbdoc(
+                 Read up to *nbytes* bytes from the ring buffer.
+
+                 Args:
+                     nbytes: Maximum number of bytes to read.
+                 Returns:
+                     A ``bytes`` object with the data read, or ``None`` on error.
+                     The returned object may be shorter than *nbytes* (or empty)
+                     when the transfer is complete.
+
+                 .. note::
+
+                     The GIL is released while waiting for data, so other Python
+                     threads can run during the wait.
+             )pbdoc")
+        .def("seek",
+             &IpcIO::seek,
+             py::arg("offset"),
+             py::arg("whence"),
+             R"pbdoc(
+                 Seek to a byte position within the current transfer.
+
+                 Args:
+                     offset: Byte offset, interpreted relative to *whence*.
+                     whence: ``0`` = SEEK_SET (from beginning of transfer),
+                             ``1`` = SEEK_CUR (from current position),
+                             ``2`` = SEEK_END (from end of transfer).
+                 Returns:
+                     New absolute byte position, or -1 on error.
+             )pbdoc")
+        .def("tell",
+             &IpcIO::tell,
+             R"pbdoc(
+                 Return the current byte position within the transfer.
+
+                 Returns the number of bytes written (for writers) or read
+                 (for readers) since the start of the current transfer.
+             )pbdoc")
+
+        // ---- Block I/O (direct buffer access) ----------------------------
+        .def(
+            "open_block_read",
+            [](IpcIO& io) -> py::object {
+                uint64_t curbufsz = 0, block_id = 0;
+                char* ptr = io.open_block_read(&curbufsz, &block_id);
+                if (!ptr)
+                    return py::none();
+                py::object mv = make_memoryview(ptr, curbufsz, false);
+                py::tuple result(3);
+                result[0] = mv;
+                result[1] = curbufsz;
+                result[2] = block_id;
+                return std::move(result);
+            },
+            R"pbdoc(
+                 Open the next filled block for direct reading.
+
+                 Returns:
+                     A tuple ``(memoryview, curbufsz, block_id)`` giving direct
+                     access to the underlying buffer, its usable size, and a
+                     block identifier.  Returns ``None`` on error.
+
+                 Call :meth:`close_block_read` after consuming the data.
+             )pbdoc")
+        .def("close_block_read",
+             &IpcIO::close_block_read,
+             py::arg("bytes"),
+             R"pbdoc(
+                 Close the current read block after consuming *bytes* bytes.
+
+                 Marks the buffer as cleared so the writer can reuse it.
+                 Returns 0 on success, -1 on error.
+             )pbdoc")
+        .def(
+            "open_block_write",
+            [](IpcIO& io) -> py::object {
+                uint64_t block_id = 0;
+                char* ptr = io.open_block_write(&block_id);
+                if (!ptr)
+                    return py::none();
+                py::object mv = make_memoryview(ptr, io.get_bufsz(), true);
+                py::tuple result(2);
+                result[0] = mv;
+                result[1] = block_id;
+                return std::move(result);
+            },
+            R"pbdoc(
+                 Open the next empty block for direct writing.
+
+                 Returns:
+                     A tuple ``(memoryview, block_id)`` giving direct access to
+                     a full buffer slot and its block identifier.  Returns
+                     ``None`` on error.
+
+                 Write data into the returned memoryview, then call
+                 :meth:`close_block_write` (or :meth:`update_block_write` for
+                 partial updates).
+             )pbdoc")
+        .def("update_block_write",
+             &IpcIO::update_block_write,
+             py::arg("bytes"),
+             R"pbdoc(
+                 Update the current write block's byte count **without** marking
+                 it filled.
+
+                 Use this for partial writes when you want to add more data
+                 later.  Returns 0 on success, -1 on error.
+             )pbdoc")
+        .def("close_block_write",
+             &IpcIO::close_block_write,
+             py::arg("bytes"),
+             R"pbdoc(
+                 Close the current write block and mark *bytes* bytes as filled.
+
+                 This publishes the data to readers.  Returns 0 on success,
+                 -1 on error.
+             )pbdoc")
+        .def("zero_next_block",
+             &IpcIO::zero_next_block,
+             R"pbdoc(
+                 Zero-fill the next block.  Convenience for opening a block,
+                 zeroing it, and closing it in one call.
+             )pbdoc")
+
+        // ---- Clocking ----------------------------------------------------
+        .def("soclock_byte",
+             &IpcIO::soclock_byte,
+             R"pbdoc(
+                 Return the SOD clock byte position, or 0 if no SOD clock is
+                 currently set.
+             )pbdoc")
+
+        // ---- Accessors ---------------------------------------------------
+        .def_property_readonly("read_write_mode",
+                               &IpcIO::read_write_mode,
+                               R"pbdoc(
+                 Current I/O mode character: ``'r'`` (inactive reader),
+                 ``'R'`` (active reader), ``'w'`` (inactive writer),
+                 ``'W'`` (active writer), or ``'\\0'`` (not open).
+             )pbdoc");
+}

@@ -2,8 +2,7 @@
 #include "smbuf/ipcio.hpp"
 #include <cstring>
 
-jue::WriteClient::WriteClient(const char* key)
-    : jue::Client(key)
+jue::WriteClient::WriteClient(const char* key) : jue::Client(key)
 {
     connect();
     lock();
@@ -32,7 +31,8 @@ void jue::WriteClient::lock()
     }
 
     if (header_block->lock_write() < 0) {
-        fprintf(stderr, "jue::WriteClient::lock() could not lock header block for writing\n");
+        fprintf(stderr,
+                "jue::WriteClient::lock() could not lock header block for writing\n");
         exit(-1);
     }
 
@@ -57,7 +57,9 @@ void jue::WriteClient::unlock()
     }
 
     if (header_block->unlock_write() < 0) {
-        fprintf(stderr, "jue::WriteClient::unlock() could not unlock header block from writing\n");
+        fprintf(
+            stderr,
+            "jue::WriteClient::unlock() could not unlock header block from writing\n");
         exit(-1);
     }
 
@@ -78,7 +80,8 @@ void jue::WriteClient::close()
 
     if (data_block->is_open()) {
         if (data_block->end_writing() < 0) {
-            fprintf(stderr, "jue::WriteClient::close() could not end writing data block\n");
+            fprintf(stderr,
+                    "jue::WriteClient::close() could not end writing data block\n");
             exit(-1);
         }
     }
@@ -99,7 +102,8 @@ int jue::WriteClient::write_header()
     // Get the next empty header buffer
     char* header_buf = header_block->get_next_write();
     if (!header_buf) {
-        fprintf(stderr, "jue::WriteClient::write_header() could not get next header buffer\n");
+        fprintf(stderr,
+                "jue::WriteClient::write_header() could not get next header buffer\n");
         return -1;
     }
 
@@ -113,7 +117,8 @@ int jue::WriteClient::write_header()
 
     // Mark the header buffer as filled for readers
     if (header_block->mark_filled(header_bufsz) < 0) {
-        fprintf(stderr, "jue::WriteClient::write_header() could not mark header buffer filled\n");
+        fprintf(stderr,
+                "jue::WriteClient::write_header() could not mark header buffer filled\n");
         return -1;
     }
 
@@ -141,21 +146,19 @@ void* jue::WriteClient::open_block()
     uint64_t curr_buf_id_local = 0;
     curr_buf = (void*)data_block->open_block_write(&curr_buf_id_local);
     if (!curr_buf) {
-        fprintf(stderr, "jue::WriteClient::open_block() failed to open block for writing\n");
+        fprintf(stderr,
+                "jue::WriteClient::open_block() failed to open block for writing\n");
         return NULL;
     }
 
     curr_buf_id = curr_buf_id_local;
-    curr_buf_bytes = data_block->bufsz();
+    curr_buf_bytes = data_block->get_bufsz();
     block_open = true;
 
     return curr_buf;
 }
 
-uint64_t jue::WriteClient::get_buf_bytes()
-{
-    return curr_buf_bytes;
-}
+uint64_t jue::WriteClient::get_buf_bytes() { return curr_buf_bytes; }
 
 int64_t jue::WriteClient::close_block(uint64_t bytes)
 {
@@ -196,10 +199,7 @@ int64_t jue::WriteClient::seek(int64_t offset, int whence)
     return data_block->seek(offset, whence);
 }
 
-void jue::WriteClient::configure()
-{
-    block_size = get_data_bufsz();
-}
+void jue::WriteClient::configure() { block_size = get_data_bufsz(); }
 
 int64_t jue::WriteClient::main()
 {

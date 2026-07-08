@@ -7,7 +7,8 @@
 
 namespace jue {
 
-class AsciiHeader {
+class AsciiHeader
+{
 public:
     AsciiHeader();
 

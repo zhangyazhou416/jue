@@ -70,7 +70,9 @@ void usage()
             "system huge page size will be used.\n"
 #endif
             ,
-            DADA_DEFAULT_HEADER_SIZE, DADA_DEFAULT_BLOCK_SIZE, DADA_DEFAULT_BLOCK_KEY,
+            DADA_DEFAULT_HEADER_SIZE,
+            DADA_DEFAULT_BLOCK_SIZE,
+            DADA_DEFAULT_BLOCK_KEY,
             DADA_DEFAULT_BLOCK_NUM);
 }
 
@@ -160,7 +162,8 @@ int main(int argc, char** argv)
 
             int numa_nodes = hwloc_get_nbobjs_by_type(topology, HWLOC_OBJ_NODE);
             if ((numa_node < 0) || (numa_node >= numa_nodes)) {
-                fprintf(stderr, "dada_db: only %d NUMA nodes available on this machine\n",
+                fprintf(stderr,
+                        "dada_db: only %d NUMA nodes available on this machine\n",
                         numa_nodes);
                 return -1;
             }
@@ -196,7 +199,9 @@ int main(int argc, char** argv)
 
         case 'r':
             if (sscanf(optarg, "%d", &num_readers) != 1) {
-                fprintf(stderr, "dada_db: could not parse number of readers from %s\n", optarg);
+                fprintf(stderr,
+                        "dada_db: could not parse number of readers from %s\n",
+                        optarg);
                 return -1;
             }
             break;
@@ -222,7 +227,8 @@ int main(int argc, char** argv)
 #ifdef HUGETLB_FLAG_ENCODE_SHIFT
         case 'z':
             if (sscanf(optarg, "%" PRIu64, &hugepage_sz) != 1) {
-                fprintf(stderr, "dada_db: could not parse huge page size from %s\n", optarg);
+                fprintf(
+                    stderr, "dada_db: could not parse huge page size from %s\n", optarg);
                 return -1;
             }
             break;
@@ -239,14 +245,17 @@ int main(int argc, char** argv)
 
 #ifdef HUGETLB_FLAG_ENCODE_SHIFT
     if (hugepage_sz > 0 && hugepage_sz < 4096) {
-        fprintf(stderr, "ERROR: huge page size [%" PRIu64 "] must be at least 4096 bytes\n",
+        fprintf(stderr,
+                "ERROR: huge page size [%" PRIu64 "] must be at least 4096 bytes\n",
                 hugepage_sz);
         return -1;
     }
     if (hugepage_sz >= 4096) {
-        if ((hugepage_sz & (hugepage_sz - 1)) != 0) // Check that hugepage_sz is a power of 2
+        if ((hugepage_sz & (hugepage_sz - 1)) !=
+            0) // Check that hugepage_sz is a power of 2
         {
-            fprintf(stderr, "ERROR: huge page size [%" PRIu64 "] must be a power of 2\n",
+            fprintf(stderr,
+                    "ERROR: huge page size [%" PRIu64 "] must be a power of 2\n",
                     hugepage_sz);
             return -1;
         }
@@ -280,16 +289,21 @@ int main(int argc, char** argv)
             hwloc_obj_t obj = hwloc_get_obj_by_type(topology, HWLOC_OBJ_NODE, numa_node);
             if (obj) {
                 hwloc_membind_policy_t policy = HWLOC_MEMBIND_BIND;
-                hwloc_membind_flags_t flags = HWLOC_MEMBIND_MIGRATE | HWLOC_MEMBIND_STRICT;
+                hwloc_membind_flags_t flags =
+                    HWLOC_MEMBIND_MIGRATE | HWLOC_MEMBIND_STRICT;
 
-                int result = hwloc_set_membind_nodeset(topology, obj->nodeset, policy, flags);
+                int result =
+                    hwloc_set_membind_nodeset(topology, obj->nodeset, policy, flags);
                 if (result < 0) {
-                    fprintf(stderr, "dada_db: failed to set memory binding policy: %s\n",
+                    fprintf(stderr,
+                            "dada_db: failed to set memory binding policy: %s\n",
                             strerror(errno));
                     return -1;
                 }
             } else
-                fprintf(stderr, "dada_db: failed to get_obj_by_type for numa_node=%d\n", numa_node);
+                fprintf(stderr,
+                        "dada_db: failed to get_obj_by_type for numa_node=%d\n",
+                        numa_node);
         }
 #endif
 
@@ -307,14 +321,17 @@ int main(int argc, char** argv)
 #endif
 
         // create data ring buffer
-        if (data_block.create(dada_key, nbufs, bufsz, num_readers, device_id, data_create_flag) < 0) {
+        if (data_block.create(
+                dada_key, nbufs, bufsz, num_readers, device_id, data_create_flag) < 0) {
             fprintf(stderr, "Could not create DADA data block\n");
             return -1;
         }
         fprintf(stderr,
                 "Created DADA data block with"
                 " nbufs=%" PRIu64 " bufsz=%" PRIu64 " nread=%d\n",
-                nbufs, bufsz, num_readers);
+                nbufs,
+                bufsz,
+                num_readers);
 
         // create header ring buffer
         if (header.create(dada_key + 1, nhdrs, hdrsz, num_readers) < 0) {
@@ -324,7 +341,9 @@ int main(int argc, char** argv)
         fprintf(stderr,
                 "Created DADA header block with nhdrs = %" PRIu64 ", hdrsz "
                 "= %" PRIu64 " bytes, nread=%d\n",
-                nhdrs, hdrsz, num_readers);
+                nhdrs,
+                hdrsz,
+                num_readers);
 
         // locking of memory buffers
         if (lock) {
@@ -369,7 +388,8 @@ int main(int argc, char** argv)
         if (!persist) {
             // Pre-check: see if the shared memory actually exists
             if (shmget(dada_key, 0, 0) < 0) {
-                fprintf(stderr, "dada_db: no shared memory found with key 0x%x\n", dada_key);
+                fprintf(
+                    stderr, "dada_db: no shared memory found with key 0x%x\n", dada_key);
                 return 1;
             }
             if (data_block.connect(dada_key) < 0) {
@@ -381,7 +401,9 @@ int main(int argc, char** argv)
 
         if (!persist) {
             if (shmget(dada_key + 1, 0, 0) < 0) {
-                fprintf(stderr, "dada_db: no header block found with key 0x%x\n", dada_key + 1);
+                fprintf(stderr,
+                        "dada_db: no header block found with key 0x%x\n",
+                        dada_key + 1);
                 return 1;
             }
             if (header.connect(dada_key + 1) < 0) {

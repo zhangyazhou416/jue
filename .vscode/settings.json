@@ -5,5 +5,10 @@
         "ContainerFile.h": "cpp",
         "ipcutil.h": "c",
         "ipcio.h": "c"
-    }
+    },
+    "python-envs.defaultEnvManager": "ms-python.python:conda",
+    "python-envs.defaultPackageManager": "ms-python.python:conda",
+    "python.defaultInterpreterPath": "python3",
+    "python.analysis.typeCheckingMode": "basic",
+    "python.analysis.autoImportCompletions": true
 }

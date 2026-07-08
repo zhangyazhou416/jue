@@ -12,15 +12,18 @@ namespace {
 /// The memoryview does NOT keep the IpcBuf alive — the caller must ensure
 /// the IpcBuf outlives the memoryview.  This is always true in the natural
 /// write→mark_filled→write loop.
-inline py::object make_memoryview(char* ptr, uint64_t size, bool writable) {
-    if (!ptr) return py::none();
+inline py::object make_memoryview(char* ptr, uint64_t size, bool writable)
+{
+    if (!ptr)
+        return py::none();
     int flags = writable ? PyBUF_WRITE : PyBUF_READ;
     PyObject* mv = PyMemoryView_FromMemory(ptr, static_cast<Py_ssize_t>(size), flags);
-    if (!mv) throw py::error_already_set();
+    if (!mv)
+        throw py::error_already_set();
     return py::reinterpret_steal<py::object>(mv);
 }
 
-}  // anonymous namespace
+} // anonymous namespace
 
 void bind_ipcbuf(py::module_& m)
 {
@@ -57,18 +60,20 @@ void bind_ipcbuf(py::module_& m)
              - Viewer reached EOD
     )pbdoc")
         .value("DISCONNECTED", State::DISCONNECTED)
-        .value("VIEWER",       State::VIEWER)
-        .value("WRITER",       State::WRITER)
-        .value("WRITING",      State::WRITING)
-        .value("WCHANGE",      State::WCHANGE)
-        .value("READER",       State::READER)
-        .value("READING",      State::READING)
-        .value("RSTOP",        State::RSTOP)
-        .value("VIEWING",      State::VIEWING)
-        .value("VSTOP",        State::VSTOP)
+        .value("VIEWER", State::VIEWER)
+        .value("WRITER", State::WRITER)
+        .value("WRITING", State::WRITING)
+        .value("WCHANGE", State::WCHANGE)
+        .value("READER", State::READER)
+        .value("READING", State::READING)
+        .value("RSTOP", State::RSTOP)
+        .value("VIEWING", State::VIEWING)
+        .value("VSTOP", State::VSTOP)
         .export_values();
 
-    m.def("state_name", &state_name, py::arg("s"),
+    m.def("state_name",
+          &state_name,
+          py::arg("s"),
           R"pbdoc(Return a human-readable name for a :class:`State` value.)pbdoc");
 
     // ====================================================================
@@ -107,8 +112,9 @@ void bind_ipcbuf(py::module_& m)
             managers (see examples).
     )pbdoc")
         // ---- construction --------------------------------------------
-        .def(py::init<>(),
-             R"pbdoc(Create an unconnected IpcBuf. Call :meth:`create` or :meth:`connect` next.)pbdoc")
+        .def(
+            py::init<>(),
+            R"pbdoc(Create an unconnected IpcBuf. Call :meth:`create` or :meth:`connect` next.)pbdoc")
 
         // ---- lifetime: create / connect / disconnect / destroy --------
         .def("create",
@@ -169,9 +175,10 @@ void bind_ipcbuf(py::module_& m)
         .def("unlock_write",
              &IpcBuf::unlock_write,
              R"pbdoc(Release the writer lock, returning to VIEWER state.)pbdoc")
-        .def("disable_sod",
-             &IpcBuf::disable_sod,
-             R"pbdoc(Cancel a pending start-of-data — return to WRITER from WCHANGE.)pbdoc")
+        .def(
+            "disable_sod",
+            &IpcBuf::disable_sod,
+            R"pbdoc(Cancel a pending start-of-data — return to WRITER from WCHANGE.)pbdoc")
         .def("enable_sod",
              &IpcBuf::enable_sod,
              py::arg("start_buf"),
@@ -188,17 +195,18 @@ void bind_ipcbuf(py::module_& m)
              R"pbdoc(Raise the end-of-data flag on the current transfer.)pbdoc")
 
         // get_next_write — returns writable memoryview, GIL released during wait
-        .def("get_next_write",
-             [](py::object self) -> py::object {
-                 auto& buf = self.cast<IpcBuf&>();
-                 char* ptr;
-                 {
-                     py::gil_scoped_release release;
-                     ptr = buf.get_next_write();
-                 }
-                 return make_memoryview(ptr, buf.bufsz(), true);
-             },
-             R"pbdoc(
+        .def(
+            "get_next_write",
+            [](py::object self) -> py::object {
+                auto& buf = self.cast<IpcBuf&>();
+                char* ptr;
+                {
+                    py::gil_scoped_release release;
+                    ptr = buf.get_next_write();
+                }
+                return make_memoryview(ptr, buf.get_bufsz(), true);
+            },
+            R"pbdoc(
                  Get the next empty buffer for writing.
 
                  Blocks (with GIL released) until a buffer slot is available
@@ -210,9 +218,10 @@ void bind_ipcbuf(py::module_& m)
 
                  Call :meth:`mark_filled` after writing to publish the data.
              )pbdoc")
-        .def("zero_next_write",
-             &IpcBuf::zero_next_write,
-             R"pbdoc(Zero-fill the next write buffer in place. Blocks until readers clear it.)pbdoc")
+        .def(
+            "zero_next_write",
+            &IpcBuf::zero_next_write,
+            R"pbdoc(Zero-fill the next write buffer in place. Blocks until readers clear it.)pbdoc")
         .def("mark_filled",
              &IpcBuf::mark_filled,
              py::arg("nbytes"),
@@ -242,18 +251,19 @@ void bind_ipcbuf(py::module_& m)
              R"pbdoc(Release the reader lock, returning to VIEWER state.)pbdoc")
 
         // get_next_read — returns read-only memoryview, GIL released during wait
-        .def("get_next_read",
-             [](py::object self) -> py::object {
-                 auto& buf = self.cast<IpcBuf&>();
-                 uint64_t bytes = 0;
-                 char* ptr;
-                 {
-                     py::gil_scoped_release release;
-                     ptr = buf.get_next_read(&bytes);
-                 }
-                 return make_memoryview(ptr, bytes, false);
-             },
-             R"pbdoc(
+        .def(
+            "get_next_read",
+            [](py::object self) -> py::object {
+                auto& buf = self.cast<IpcBuf&>();
+                uint64_t bytes = 0;
+                char* ptr;
+                {
+                    py::gil_scoped_release release;
+                    ptr = buf.get_next_read(&bytes);
+                }
+                return make_memoryview(ptr, bytes, false);
+            },
+            R"pbdoc(
                  Get the next full buffer to read.
 
                  Blocks (with GIL released) until data is available.
@@ -266,18 +276,19 @@ void bind_ipcbuf(py::module_& m)
              )pbdoc")
 
         // get_next_readable — viewer (non-destructive) peek
-        .def("get_next_readable",
-             [](py::object self) -> py::object {
-                 auto& buf = self.cast<IpcBuf&>();
-                 uint64_t bytes = 0;
-                 char* ptr;
-                 {
-                     py::gil_scoped_release release;
-                     ptr = buf.get_next_readable(&bytes, nullptr);
-                 }
-                 return make_memoryview(ptr, bytes, false);
-             },
-             R"pbdoc(
+        .def(
+            "get_next_readable",
+            [](py::object self) -> py::object {
+                auto& buf = self.cast<IpcBuf&>();
+                uint64_t bytes = 0;
+                char* ptr;
+                {
+                    py::gil_scoped_release release;
+                    ptr = buf.get_next_readable(&bytes, nullptr);
+                }
+                return make_memoryview(ptr, bytes, false);
+            },
+            R"pbdoc(
                  Peek at the next readable buffer **without** consuming it.
 
                  This is a viewer operation — it does not modify the ring buffer
@@ -287,9 +298,10 @@ void bind_ipcbuf(py::module_& m)
                  Returns:
                      A read-only ``memoryview`` of the data, or ``None``.
              )pbdoc")
-        .def("mark_cleared",
-             &IpcBuf::mark_cleared,
-             R"pbdoc(Mark the current read buffer as cleared so the writer can reuse the slot.)pbdoc")
+        .def(
+            "mark_cleared",
+            &IpcBuf::mark_cleared,
+            R"pbdoc(Mark the current read buffer as cleared so the writer can reuse the slot.)pbdoc")
         .def("tell_read",
              &IpcBuf::tell_read,
              R"pbdoc(
@@ -299,88 +311,83 @@ void bind_ipcbuf(py::module_& m)
 
         // ---- state queries (read-only properties) ----------------------
         .def_property_readonly("state",
-                               &IpcBuf::state,
+                               &IpcBuf::get_state,
                                "Current connection/transfer state (:class:`State`).")
-        .def_property_readonly("iread",
-                               &IpcBuf::iread,
-                               "Reader index assigned by :meth:`lock_read`, or -1 if not a reader.")
+        .def_property_readonly(
+            "iread",
+            &IpcBuf::get_iread,
+            "Reader index assigned by :meth:`lock_read`, or -1 if not a reader.")
         .def_property_readonly("is_writer",
                                &IpcBuf::is_writer,
                                "``True`` when this process holds the writer lock.")
         .def_property_readonly("is_writing",
                                &IpcBuf::is_writing,
                                "``True`` when actively writing (WRITING state).")
-        .def_property_readonly("is_wchange",
-                               &IpcBuf::is_wchange,
-                               "``True`` during the WCHANGE transition.")
+        .def_property_readonly(
+            "is_wchange", &IpcBuf::is_wchange, "``True`` during the WCHANGE transition.")
         .def_property_readonly("is_reader",
                                &IpcBuf::is_reader,
                                "``True`` when this process holds a reader lock.")
-        .def_property_readonly("sod",
-                               &IpcBuf::sod,
-                               "``True`` after start-of-data has been acknowledged.")
-        .def_property_readonly("eod",
-                               &IpcBuf::eod,
-                               "``True`` when end-of-data has been reached.")
+        .def_property_readonly(
+            "sod", &IpcBuf::sod, "``True`` after start-of-data has been acknowledged.")
+        .def_property_readonly(
+            "eod", &IpcBuf::eod, "``True`` when end-of-data has been reached.")
 
         // ---- ring buffer properties (read-only) ------------------------
-        .def_property_readonly("nbufs",
-                               &IpcBuf::nbufs,
-                               "Total number of buffer slots in the ring.")
-        .def_property_readonly("bufsz",
-                               &IpcBuf::bufsz,
-                               "Size of each buffer slot in bytes.")
-        .def_property_readonly("device_id",
-                               &IpcBuf::device_id,
-                               "CUDA device id (-1 = host memory).")
-        .def_property_readonly("nreaders",
-                               &IpcBuf::nreaders,
-                               "Number of configured reader slots.")
+        .def_property_readonly(
+            "nbufs", &IpcBuf::get_nbufs, "Total number of buffer slots in the ring.")
+        .def_property_readonly(
+            "bufsz", &IpcBuf::get_bufsz, "Size of each buffer slot in bytes.")
+        .def_property_readonly(
+            "device_id", &IpcBuf::get_device_id, "CUDA device id (-1 = host memory).")
+        .def_property_readonly(
+            "nreaders", &IpcBuf::get_nreaders, "Number of configured reader slots.")
         .def_property_readonly("write_count",
-                               &IpcBuf::write_count,
+                               &IpcBuf::get_write_count,
                                "Total buffers written (``w_buf_curr``).")
-        .def_property_readonly("write_index",
-                               &IpcBuf::write_index,
-                               "Current write position in the ring (``w_buf_curr % nbufs``).")
-        .def_property_readonly("read_count",
-                               &IpcBuf::read_count,
-                               "Total buffers read by reader 0.")
-        .def_property_readonly("read_index",
-                               &IpcBuf::read_index,
-                               "Current read position in the ring (``r_bufs[0] % nbufs``).")
-        .def_property_readonly("nclear",
-                               &IpcBuf::nclear,
-                               "Number of buffers cleared by this reader (available for writer reuse).")
-        .def_property_readonly("nfull",
-                               &IpcBuf::nfull,
-                               "Number of buffers filled by writer (available for this reader).")
-        .def_property_readonly("sodack",
-                               &IpcBuf::sodack,
-                               "Start-of-data acknowledgement semaphore count.")
-        .def_property_readonly("eodack",
-                               &IpcBuf::eodack,
-                               "End-of-data acknowledgement semaphore count.")
-        .def_property_readonly("reader_conn",
-                               &IpcBuf::reader_conn,
-                               "Reader connection semaphore count.")
+        .def_property_readonly(
+            "write_index",
+            &IpcBuf::get_write_index,
+            "Current write position in the ring (``w_buf_curr % nbufs``).")
+        .def_property_readonly(
+            "read_count", &IpcBuf::get_read_count, "Total buffers read by reader 0.")
+        .def_property_readonly(
+            "read_index",
+            &IpcBuf::get_read_index,
+            "Current read position in the ring (``r_bufs[0] % nbufs``).")
+        .def_property_readonly(
+            "nclear",
+            &IpcBuf::get_nclear,
+            "Number of buffers cleared by this reader (available for writer reuse).")
+        .def_property_readonly(
+            "nfull",
+            &IpcBuf::get_nfull,
+            "Number of buffers filled by writer (available for this reader).")
+        .def_property_readonly(
+            "sodack", &IpcBuf::get_sodack, "Start-of-data acknowledgement semaphore count.")
+        .def_property_readonly(
+            "eodack", &IpcBuf::get_eodack, "End-of-data acknowledgement semaphore count.")
+        .def_property_readonly(
+            "reader_conn", &IpcBuf::get_reader_conn, "Reader connection semaphore count.")
         .def_property_readonly("sod_minbuf",
-                               &IpcBuf::sod_minbuf,
+                               &IpcBuf::get_sod_minbuf,
                                "Minimum buffer number allowed for :meth:`enable_sod`.")
 
         // ---- xfer / viewbuf (read/write properties) --------------------
         .def_property("xfer",
-                      &IpcBuf::xfer,
+                      &IpcBuf::get_xfer,
                       &IpcBuf::set_xfer,
                       "Current transfer index within ``JUESMBUF_XFERS`` ring.")
         .def_property("viewbuf",
-                      &IpcBuf::viewbuf,
+                      &IpcBuf::get_viewbuf,
                       &IpcBuf::set_viewbuf,
                       "Current viewer buffer number.")
 
         // ---- memory management -----------------------------------------
-        .def("lock_buffers",
-             &IpcBuf::lock_buffers,
-             R"pbdoc(mlock shared memory into RAM. Requires root or ``CAP_IPC_LOCK``.)pbdoc")
+        .def(
+            "lock_buffers",
+            &IpcBuf::lock_buffers,
+            R"pbdoc(mlock shared memory into RAM. Requires root or ``CAP_IPC_LOCK``.)pbdoc")
         .def("unlock_buffers",
              &IpcBuf::unlock_buffers,
              R"pbdoc(munlock shared memory — allow kernel to swap it out.)pbdoc")
@@ -392,9 +399,10 @@ void bind_ipcbuf(py::module_& m)
         .def("reset",
              &IpcBuf::reset,
              R"pbdoc(Soft reset: rewind all readers to the current write position.)pbdoc")
-        .def("hard_reset",
-             &IpcBuf::hard_reset,
-             R"pbdoc(Hard reset: zero all counters and transfer metadata, then soft reset.)pbdoc")
+        .def(
+            "hard_reset",
+            &IpcBuf::hard_reset,
+            R"pbdoc(Hard reset: zero all counters and transfer metadata, then soft reset.)pbdoc")
 
         // ---- SOD clocking ----------------------------------------------
         .def("set_soclock_buf",
@@ -402,12 +410,13 @@ void bind_ipcbuf(py::module_& m)
              R"pbdoc(Record the current write buffer as the SOD clock anchor.)pbdoc")
 
         // ---- raw pointer access (for ctypes / numpy advanced use) ------
-        .def("buffer_ptr",
-             [](IpcBuf& b, uint64_t idx) -> uintptr_t {
-                 return reinterpret_cast<uintptr_t>(b.buffer_ptr(idx));
-             },
-             py::arg("idx"),
-             R"pbdoc(
+        .def(
+            "buffer_ptr",
+            [](IpcBuf& b, uint64_t idx) -> uintptr_t {
+                return reinterpret_cast<uintptr_t>(b.get_buffer_ptr(idx));
+            },
+            py::arg("idx"),
+            R"pbdoc(
                  Return the raw memory address of ring-buffer slot *idx*.
 
                  Useful with :mod:`ctypes` or :func:`numpy.ctypeslib.as_array`
@@ -416,36 +425,35 @@ void bind_ipcbuf(py::module_& m)
                  .. warning::
                     The pointer is valid only while the IpcBuf is connected.
              )pbdoc")
-        .def("sync_ptr",
-             [](const IpcBuf& b) -> uintptr_t {
-                 return reinterpret_cast<uintptr_t>(b.sync_ptr());
-             },
-             R"pbdoc(Raw address of the ``ipcsync_t`` control struct in shared memory (debugging).)pbdoc")
+        .def(
+            "sync_ptr",
+            [](const IpcBuf& b) -> uintptr_t {
+                return reinterpret_cast<uintptr_t>(b.get_sync_ptr());
+            },
+            R"pbdoc(Raw address of the ``ipcsync_t`` control struct in shared memory (debugging).)pbdoc")
 
         // ---- semaphore IDs (for debugging) -----------------------------
-        .def_property_readonly("syncid",
-                               &IpcBuf::syncid,
-                               "System V shared memory ID of the sync segment.")
+        .def_property_readonly(
+            "syncid", &IpcBuf::get_syncid, "System V shared memory ID of the sync segment.")
         .def_property_readonly("semid_connect",
-                               &IpcBuf::semid_connect,
+                               &IpcBuf::get_semid_connect,
                                "System V semaphore ID of the connection semaphore set.")
         .def("semid_data_at",
-             &IpcBuf::semid_data_at,
+             &IpcBuf::get_semid_data_at,
              py::arg("i"),
              "System V semaphore ID for reader *i* data semaphore set.")
 
         // ---- per-reader counters ---------------------------------------
-        .def("read_count_iread",  &IpcBuf::read_count_iread,  py::arg("iread"))
-        .def("nclear_iread",      &IpcBuf::nclear_iread,      py::arg("iread"))
-        .def("nfull_iread",       &IpcBuf::nfull_iread,       py::arg("iread"))
-        .def("sodack_iread",      &IpcBuf::sodack_iread,      py::arg("iread"))
-        .def("eodack_iread",      &IpcBuf::eodack_iread,      py::arg("iread"))
-        .def("reader_conn_iread", &IpcBuf::reader_conn_iread, py::arg("iread"))
+        .def("read_count_iread", &IpcBuf::get_read_count_iread, py::arg("iread"))
+        .def("nclear_iread", &IpcBuf::get_nclear_iread, py::arg("iread"))
+        .def("nfull_iread", &IpcBuf::get_nfull_iread, py::arg("iread"))
+        .def("sodack_iread", &IpcBuf::get_sodack_iread, py::arg("iread"))
+        .def("eodack_iread", &IpcBuf::get_eodack_iread, py::arg("iread"))
+        .def("reader_conn_iread", &IpcBuf::get_reader_conn_iread, py::arg("iread"))
 
         // ---- misc counters ---------------------------------------------
-        .def_property_readonly("write_byte_xfer",  &IpcBuf::write_byte_xfer)
-        .def_property_readonly("write_count_xfer", &IpcBuf::write_count_xfer)
-        .def_property_readonly("read_sem_count",   &IpcBuf::read_sem_count)
-        .def_property_readonly("write_sem_count",  &IpcBuf::write_sem_count)
-        ;
+        .def_property_readonly("write_byte_xfer", &IpcBuf::get_write_byte_xfer)
+        .def_property_readonly("write_count_xfer", &IpcBuf::get_write_count_xfer)
+        .def_property_readonly("read_sem_count", &IpcBuf::get_read_sem_count)
+        .def_property_readonly("write_sem_count", &IpcBuf::get_write_sem_count);
 }

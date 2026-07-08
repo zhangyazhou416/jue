@@ -14,13 +14,14 @@
 
 #include "smbuf/ipcbuf.hpp"
 
-#include <sys/types.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include <vector>
 
 namespace jue {
 
-class IpcIO : public IpcBuf {
+class IpcIO : public IpcBuf
+{
 public:
     /* ---- Construction / Destruction ---- */
 
@@ -35,7 +36,11 @@ public:
 
     /* ---- Lifetime ---- */
 
-    int create(key_t key, uint64_t nbufs, uint64_t bufsz, unsigned num_read, int device_id = -1,
+    int create(key_t key,
+               uint64_t nbufs,
+               uint64_t bufsz,
+               unsigned num_read,
+               int device_id = -1,
                int shm_flags = 0);
     int connect(key_t key);
     int disconnect();
@@ -52,7 +57,7 @@ public:
 
     int open(char rdwrt);
     int close(); /* close and unlock */
-    int stop(); /* stop writing (no unlock) */
+    int stop();  /* stop writing (no unlock) */
     bool is_open() const;
 
     /* ---- Simplified single-writer / multi-reader API ----
@@ -129,7 +134,7 @@ private:
     char* curbuf_ = nullptr;
     uint64_t curbufsz_ = 0;
     uint64_t bytes_ = 0; /* bytes into current buffer */
-    char rdwrt_ = 0; /* 'r','R','w','W', or 0 */
+    char rdwrt_ = 0;     /* 'r','R','w','W', or 0 */
     char marked_filled_ = 0;
     char sod_pending_ = 0;
     uint64_t sod_buf_ = 0;

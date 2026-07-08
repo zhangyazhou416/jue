@@ -1,8 +1,8 @@
 #include "smbuf/ipcutil.h"
 
-#include <stdio.h>
 #include <assert.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <sys/ipc.h>
@@ -19,7 +19,11 @@ void* ipc_alloc(key_t key, size_t size, int flag, int* shmid)
 #endif
     int id = shmget(key, size, flag);
     if (id < 0) {
-        fprintf(stderr, "ipc_alloc: shmget (key=%x, size=%ld, flag=%x) %s\n", key, size, flag,
+        fprintf(stderr,
+                "ipc_alloc: shmget (key=%x, size=%ld, flag=%x) %s\n",
+                key,
+                size,
+                flag,
                 strerror(errno));
         return 0;
     }
@@ -34,7 +38,11 @@ void* ipc_alloc(key_t key, size_t size, int flag, int* shmid)
         fprintf(stderr,
                 "ipc_alloc: shmat (shmid=%d) %s\n"
                 "ipc_alloc: after shmget (key=%x, size=%ld, flag=%x)\n",
-                id, strerror(errno), key, size, flag);
+                id,
+                strerror(errno),
+                key,
+                size,
+                flag);
         return 0;
     }
 

@@ -48,10 +48,7 @@ jue::Client::~Client()
     // unique_ptr handles cleanup automatically
 }
 
-void jue::Client::connect()
-{
-    return connect(0);
-}
+void jue::Client::connect() { return connect(0); }
 
 void jue::Client::connect(int timeout)
 {
@@ -64,24 +61,25 @@ void jue::Client::connect(int timeout)
     while (!connected) {
         try {
             if (header_block->connect(header_block_key) < 0) {
-                fprintf(stderr, "jue::Client::connect failed to connect to header block\n");
+                fprintf(stderr,
+                        "jue::Client::connect failed to connect to header block\n");
             }
             if (data_block->connect(data_block_key) < 0) {
                 fprintf(stderr, "jue::Client::connect failed to connect to data block\n");
             }
 
-            header_bufsz = header_block->bufsz();
-            header_nbufs = header_block->nbufs();
-            data_bufsz = data_block->bufsz(); // IpcIO inherits IpcBuf
-            data_nbufs = data_block->nbufs();
+            header_bufsz = header_block->get_bufsz();
+            header_nbufs = header_block->get_nbufs();
+            data_bufsz = data_block->get_bufsz(); // IpcIO inherits IpcBuf
+            data_nbufs = data_block->get_nbufs();
 
-            header_addresses = header_block->buffer_ptrs();
-            data_addresses = data_block->buffer_ptrs();
+            header_addresses = header_block->get_buffer_ptrs();
+            data_addresses = data_block->get_buffer_ptrs();
 
             header = (char*)malloc(header_bufsz);
 
 #ifdef HAVE_CUDA
-            device_id = data_block->device_id();
+            device_id = data_block->get_device_id();
 #endif
 
             connected = true;
@@ -91,7 +89,8 @@ void jue::Client::connect(int timeout)
                 conn_attempts++;
             } else {
                 fprintf(stderr,
-                        "jue::Client::connect could not connect to data block after %d attempts\n",
+                        "jue::Client::connect could not connect to data block after %d "
+                        "attempts\n",
                         timeout);
             }
         }
@@ -109,7 +108,8 @@ void jue::Client::disconnect()
         exit(-1);
     }
     if (header_block->disconnect() < 0) {
-        fprintf(stderr, "jue::Client::disconnect failed to disconnect from header block\n");
+        fprintf(stderr,
+                "jue::Client::disconnect failed to disconnect from header block\n");
         exit(-1);
     }
 
@@ -135,9 +135,10 @@ void jue::Client::register_cuda()
 #ifdef HAVE_CUDA
     // don't register data blocks that reside on device.
     if (device_id < 0) {
-        fprintf(stderr, "jue::Client::register_cuda cannot register data block that "
-                        "resides on "
-                        "the device\n");
+        fprintf(stderr,
+                "jue::Client::register_cuda cannot register data block that "
+                "resides on "
+                "the device\n");
         return;
     }
 
@@ -149,11 +150,11 @@ void jue::Client::register_cuda()
 
     unsigned int flags = 0;
     cudaError_t rval;
-    size_t bufsz = db->bufsz();
+    size_t bufsz = db->get_bufsz();
 
     // lock each data block buffer as cuda memory
     for (uint64_t ibuf = 0; ibuf < data_nbufs; ibuf++) {
-        rval = cudaHostRegister((void*)db->buffer_ptr(ibuf), bufsz, flags);
+        rval = cudaHostRegister((void*)db->get_buffer_ptr(ibuf), bufsz, flags);
         if (rval != cudaSuccess)
             throw std::runtime_error("cudaHostRegister failed");
     }
@@ -165,9 +166,10 @@ void jue::Client::unregister_cuda()
 #ifdef HAVE_CUDA
     // don't register data blocks that reside on device.
     if (device_id < 0) {
-        fprintf(stderr, "jue::Client::unregister_cuda cannot unregister data block "
-                        "that resides "
-                        "on the device\n");
+        fprintf(stderr,
+                "jue::Client::unregister_cuda cannot unregister data block "
+                "that resides "
+                "on the device\n");
         return;
     }
 
@@ -176,7 +178,7 @@ void jue::Client::unregister_cuda()
 
     // lock each data block buffer as cuda memory
     for (uint64_t ibuf = 0; ibuf < data_nbufs; ibuf++) {
-        rval = cudaHostUnregister((void*)db->buffer_ptr(ibuf));
+        rval = cudaHostUnregister((void*)db->get_buffer_ptr(ibuf));
         if (rval != cudaSuccess)
             throw std::runtime_error("cudaHostUnRegister failed");
     }

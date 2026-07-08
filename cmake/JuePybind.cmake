@@ -78,4 +78,30 @@ macro(JUE_PYBIND_MAKE name)
 
     # Install the compiled .so into the computed Python site-packages path
     install(TARGETS ${name} LIBRARY DESTINATION ${JUE_PYTHON_DIR})
+
+    # ---------------------------------------------------------------------
+    # Generate .pyi type stubs for IDE autocomplete / hover documentation.
+    # Requires: pip install pybind11-stubgen
+    # ---------------------------------------------------------------------
+    find_program(PYBIND11_STUBGEN pybind11-stubgen)
+    if(PYBIND11_STUBGEN)
+        set(_jue_stub_out "${CMAKE_CURRENT_BINARY_DIR}/stubs")
+        add_custom_command(TARGET ${name} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E env
+                "PYTHONPATH=$<TARGET_FILE_DIR:${name}>"
+                ${PYTHON_EXECUTABLE} -m pybind11_stubgen
+                ${name}
+                -o ${_jue_stub_out}
+                --ignore-all-errors
+            COMMENT "Generating .pyi type stubs for ${name} (pybind11-stubgen)"
+        )
+        install(
+            DIRECTORY ${_jue_stub_out}/
+            DESTINATION ${JUE_PYTHON_DIR}
+            FILES_MATCHING PATTERN "*.pyi"
+        )
+    else()
+        message(WARNING "pybind11-stubgen not found -- IDE stubs will not be generated. "
+                        "Install with: pip install pybind11-stubgen")
+    endif()
 endmacro(JUE_PYBIND_MAKE)

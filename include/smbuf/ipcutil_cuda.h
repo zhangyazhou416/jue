@@ -1,8 +1,8 @@
 #ifndef __DADA_IPCUTIL_CUDA_H
 #define __DADA_IPCUTIL_CUDA_H
 
-#include <sys/types.h>
 #include <cuda_runtime.h>
+#include <sys/types.h>
 
 /* ************************************************************************
 
@@ -16,13 +16,16 @@ extern "C" {
 
 /* allocate size bytes in shared memory with the specified flags and key.
         returns the pointer to the base address and the shmid, id */
-void* ipc_alloc_cuda(key_t key, size_t size, int flag, int* id, void** shm_addr, int device_id);
+void* ipc_alloc_cuda(
+    key_t key, size_t size, int flag, int* id, void** shm_addr, int device_id);
 
 /* allocate GPU memory using a pre-allocated handle slot (embedded in ipcsync_t shm).
        Eliminates per-buffer shmget/shmat by writing/reading cudaIpcMemHandle_t
        directly into handle_slot which resides in the existing sync shared memory.
        Returns the GPU device pointer on success, NULL on failure. */
-void* ipc_alloc_cuda_from_handle(cudaIpcMemHandle_t* handle_slot, size_t size, int flag,
+void* ipc_alloc_cuda_from_handle(cudaIpcMemHandle_t* handle_slot,
+                                 size_t size,
+                                 int flag,
                                  int device_id);
 
 /* close the CUDA IPC memory handle (for reader processes) */

@@ -15,6 +15,7 @@ endif()
 
 # Guard: check Python availability before including the helper (which requires it)
 find_package(Python COMPONENTS Interpreter Development QUIET)
+
 if(NOT Python_FOUND)
     message(STATUS "Python not found — skipping Python bindings")
     return()
@@ -26,12 +27,13 @@ include(${CMAKE_SOURCE_DIR}/cmake/JuePybind.cmake)
 set(PYTHON_BINDINGS_SRC
     bindings/python_bindings.cpp
     bindings/ipcbuf_py.cpp
+    bindings/ipcio_py.cpp
 )
 
 JUE_PYBIND_MAKE(jue
     SOURCES ${PYTHON_BINDINGS_SRC}
     LINK_LIBS juebuffer
     INCLUDE_DIRS
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/3rdparty/pybind11/include
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/3rdparty/pybind11/include
 )

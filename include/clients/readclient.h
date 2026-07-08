@@ -3,7 +3,8 @@
 
 #include "clients/client.h"
 namespace jue {
-class ReadClient : public Client {
+class ReadClient : public Client
+{
 public:
     ReadClient(const char* key);
 
