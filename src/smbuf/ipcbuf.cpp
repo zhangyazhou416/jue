@@ -583,6 +583,13 @@ int IpcBuf::destroy()
         semid_data_[iread] = -1;
     }
 
+    // The connect semaphore is acquired by buf_get in both the create and
+    // connect paths. Removing the per-reader sets above but not this one leaks
+    // it across destroys, so recreating the same key then fails with EEXIST.
+    if (semid_connect_ > -1 && semctl(semid_connect_, 0, IPC_RMID) < 0)
+        perror("ipcbuf_destroy: connect semctl");
+    semid_connect_ = -1;
+
     for (uint64_t ibuf = 0; ibuf < sync_->nbufs; ++ibuf) {
 #ifdef _DEBUG
         fprintf(stderr, "ipcbuf_destroy: id[%ld]=%x\n", ibuf, shmid_[ibuf]);
@@ -1525,8 +1532,9 @@ int IpcBuf::unlock_read()
     state_ = State::VIEWER;
     sync_->r_states[iread_] = static_cast<int>(State::DISCONNECTED);
 
+    // check out
     // Records the start block number of the xfer
-    sync_->s_buf[xfer_] = sync_->r_bufs[iread_];
+    // sync_->s_buf[xfer_] = sync_->r_bufs[iread_];
 
 #ifdef _DEBUG
     fprintf(stderr,
