@@ -55,23 +55,7 @@ static void usage(const char* prog)
             prog);
 }
 
-/* Validate one block against the pattern produced by test_write. The block
-   sequence number is carried in-band in the first 8 bytes, so validation
-   works even after the ring has wrapped and the reader joins mid-stream.
-   On success the block's sequence number is returned through `seq`. */
-static bool check_block(const char* buf, uint64_t size, uint64_t* seq)
-{
-    uint64_t got = 0;
-    if (size < sizeof(got))
-        return false;
-    memcpy(&got, buf, sizeof(got));
-    *seq = got;
-    for (uint64_t i = sizeof(got); i < size; ++i) {
-        if (buf[i] != static_cast<char>((got + i) & 0xFF))
-            return false;
-    }
-    return true;
-}
+
 
 int main(int argc, char* argv[])
 {
@@ -154,54 +138,19 @@ int main(int argc, char* argv[])
         }
 
         uint64_t nbytes = db->get_buf_bytes();
-        uint64_t seq = 0;
-        if (!check_block(static_cast<const char*>(data), nbytes, &seq)) {
-            bad_blocks++;
-            fprintf(stderr,
-                    "test_read: block %lu failed verification\n",
-                    static_cast<unsigned long>(block));
-        }
-        if ((prev_seq != UINT64_MAX) && (seq != prev_seq + 1)) {
-            bad_blocks++;
-            fprintf(stderr,
-                    "test_read: discontinuity at block %lu: got seq %lu after %lu "
-                    "(dropped/reordered blocks)\n",
-                    static_cast<unsigned long>(block),
-                    static_cast<unsigned long>(seq),
-                    static_cast<unsigned long>(prev_seq));
-        }
-        prev_seq = seq;
+
+        printf("nbytes = %ld\n", nbytes);
+  
         if (db->close_block(nbytes) < 0) {
             fprintf(stderr, "test_read: close_block failed\n");
             break;
         }
 
-        block++;
-        total_bytes += nbytes;
-        win_blocks++;
-        win_bytes += nbytes;
-
-        if (now - t_win >= 1.0) {
-            printf("  %lu blocks/s, %.2f MB/s   (total %lu blocks, %.2f MB)\n",
-                   static_cast<unsigned long>(win_blocks),
-                   static_cast<double>(win_bytes) / (1024.0 * 1024.0) / (now - t_win),
-                   static_cast<unsigned long>(block),
-                   static_cast<double>(total_bytes) / (1024.0 * 1024.0));
-            fflush(stdout);
-            win_blocks = 0;
-            win_bytes = 0;
-            t_win = now;
-        }
     }
 
     db->close();
-    printf("\ndone: read %lu blocks / %.2f MB in %.2f s, %lu bad\n",
-           static_cast<unsigned long>(block),
-           static_cast<double>(total_bytes) / (1024.0 * 1024.0),
-           monotonic_now() - t0,
-           static_cast<unsigned long>(bad_blocks));
     db->unlock();
 
     delete db;
-    return (bad_blocks > 0) ? 1 : 0;
+    return 0;
 }

@@ -26,7 +26,7 @@
 #include "smbuf/ipcutil_cuda.h"
 #endif
 
-// #define _DEBUG 1
+#define _DEBUG 1
 
 namespace {
 
@@ -247,7 +247,7 @@ int IpcBuf::sync_get(key_t key, uint64_t nbufs, int flag)
     fprintf(stderr,
             "SYNC=%p COUNT=%p\n",
             static_cast<void*>(sync_),
-            static_cast<void*>(shm_count));
+            static_cast<void*>(count_));
 #endif
 
     state_ = State::DISCONNECTED;
@@ -409,6 +409,7 @@ int IpcBuf::create(key_t key,
         sync_->r_bufs[iread] = 0;
         sync_->r_xfers[iread] = 0;
         sync_->r_states[iread] = static_cast<int>(State::DISCONNECTED);
+        sync_->clear_count[iread] = 0;
     }
 
     buffer_ = {};

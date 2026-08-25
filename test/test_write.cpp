@@ -169,46 +169,42 @@ int main(int argc, char* argv[])
     uint64_t win_bytes = 0;
     double t0 = monotonic_now();
     double t_win = t0;
-
+    uint64_t i = 0;
     while (!g_stop) {
         double now = monotonic_now();
         if ((seconds > 0) && (now - t0 >= seconds))
             break;
 
-        fill_block(buf, buf_size, block);
-        ssize_t nwritten = db->write_data(buf, buf_size);
-        if (nwritten != static_cast<ssize_t>(buf_size)) {
-            fprintf(stderr,
-                    "test_write: short write: %zd of %lu bytes\n",
-                    nwritten,
-                    static_cast<unsigned long>(buf_size));
+        // fill_block(buf, buf_size, block);
+        // ssize_t nwritten = db->write_data(buf, buf_size);
+        // if (nwritten != static_cast<ssize_t>(buf_size)) {
+        //     fprintf(stderr,
+        //             "test_write: short write: %zd of %lu bytes\n",
+        //             nwritten,
+        //             static_cast<unsigned long>(buf_size));
+        //     break;
+        // }
+
+        void* data = db->open_block();
+        if (!data) {
+            // No more data available: the writer has raised end-of-data.
             break;
         }
 
-        block++;
-        total_bytes += static_cast<uint64_t>(nwritten);
-        win_blocks++;
-        win_bytes += static_cast<uint64_t>(nwritten);
-
-        if (now - t_win >= 1.0) {
-            printf("  %lu blocks/s, %.2f MB/s   (total %lu blocks, %.2f MB)\n",
-                   static_cast<unsigned long>(win_blocks),
-                   static_cast<double>(win_bytes) / (1024.0 * 1024.0) / (now - t_win),
-                   static_cast<unsigned long>(block),
-                   static_cast<double>(total_bytes) / (1024.0 * 1024.0));
-            fflush(stdout);
-            win_blocks = 0;
-            win_bytes = 0;
-            t_win = now;
+        fill_block((char*)data, buf_size, block);
+  
+        if (db->close_block(buf_size) < 0) {
+            fprintf(stderr, "test_read: close_block failed\n");
+            break;
         }
+
+        printf("%ld\n", i++);
+
+   
     }
 
     // Raising end-of-data lets a running reader finish cleanly.
     db->close();
-    printf("\ndone: wrote %lu blocks / %.2f MB in %.2f s\n",
-           static_cast<unsigned long>(block),
-           static_cast<double>(total_bytes) / (1024.0 * 1024.0),
-           monotonic_now() - t0);
     db->unlock();
 
     delete[] buf;
