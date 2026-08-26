@@ -112,10 +112,22 @@ int main(int argc, char* argv[])
            static_cast<unsigned long>(db->get_data_nbufs()),
            static_cast<unsigned long>(db->get_data_bufsz()));
 
+    // Ctrl-C must stop the reader even while it is parked waiting for the
+    // writer to fill buffers: register the signal flag with the block.
+    db->set_interrupt(&g_stop);
+
     // Blocks until a writer has locked the block and produced a header.
     db->lock();
     char* header = db->read_header();
-    printf("--- header ---\n%s\n--------------\n", header);
+    if (header) {
+        printf("--- header ---\n%s\n--------------\n", header);
+    } else {
+        // Interrupted (Ctrl-C) before the header arrived.
+        db->close();
+        db->unlock();
+        delete db;
+        return 0;
+    }
 
     uint64_t block = 0;
     uint64_t total_bytes = 0;

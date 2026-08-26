@@ -504,7 +504,8 @@ int IpcIO::stop_close(bool unlock)
         if (get_sync_ptr()->w_xfer > 0) {
             uint64_t prev_xfer = get_sync_ptr()->w_xfer - 1;
             /* Ensure w_buf points to buffer after the most recent EOD */
-            get_sync_ptr()->w_buf_curr = get_sync_ptr()->e_buf[prev_xfer % JUESMBUF_XFERS] + 1;
+            get_sync_ptr()->w_buf_curr =
+                get_sync_ptr()->e_buf[prev_xfer % JUESMBUF_XFERS] + 1;
             get_sync_ptr()->w_buf_next = get_sync_ptr()->w_buf_curr;
         }
 

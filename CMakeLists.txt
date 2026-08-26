@@ -20,6 +20,8 @@ if(CUDAToolkit_FOUND)
     message(STATUS "cuda version: " ${CUDAToolkit_VERSION})
 endif()
 
+enable_testing()
+
 add_subdirectory(src)
 add_subdirectory(apps)
 add_subdirectory(test)

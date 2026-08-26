@@ -226,6 +226,16 @@ public:
     uint64_t get_viewbuf() const { return viewbuf_; }
     void set_viewbuf(uint64_t v) { viewbuf_ = v; }
 
+    /* ---- Interruptible blocking ---- */
+
+    /*! Register an async-signal-safe stop flag (e.g. set to 1 by a SIGINT
+     *  handler; volatile sig_atomic_t is volatile int on Linux). All
+     *  blocking waits — get_next_write, zero_next_write, get_next_read —
+     *  wake within ~200 ms, see the flag, and abort with an error instead
+     *  of parking in the kernel until data flows. */
+    void set_interrupt(volatile int* flag) { interrupt_ = flag; }
+    const volatile int* get_interrupt() const { return interrupt_; }
+
 protected:
     /* ---- Internal helpers ---- */
 
@@ -234,6 +244,18 @@ protected:
 
     /* Get semaphores and attach to ring buffer segments */
     int buf_get(int flag, int n_readers);
+
+    /* Release all shared-memory segments and semaphore sets. Safe to call
+       on a partially-created block: vector entries are -1/nullptr
+       initialized before allocation, so missing resources are skipped.
+       Shared by destroy() and the create() error path. */
+    void teardown_resources();
+
+    /* Block until buffer slot `ibuf` can be reused: consume one clear
+       ticket from every attached reader; if no reader is attached,
+       wait for one to connect (backpressure) rather than overwrite.
+       Returns false when a registered interrupt flag was raised. */
+    bool wait_for_clear(uint64_t ibuf);
 
     /* Compute byte offset from start of transfer */
     uint64_t tell(uint64_t bufnum) const;
@@ -247,6 +269,10 @@ protected:
     uint64_t xfer_ = 0;
     uint64_t viewbuf_ = 0;
     uint64_t soclock_buf_ = 0;
+
+    /* Registered by set_interrupt: blocking waits abort (within ~200 ms)
+       once *interrupt_ becomes non-zero. Not owned. */
+    volatile int* interrupt_ = nullptr;
 
     /* Shared memory — sync_ points into shm (not owned, shmdt'd on disconnect) */
     ipcsync_t* sync_ = nullptr;

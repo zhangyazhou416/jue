@@ -16,6 +16,11 @@
 #include <sys/sem.h>
 #include <sys/shm.h>
 
+#ifdef __linux__
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#endif
+
 #include <sched.h>
 #include <sys/select.h>
 #include <ctime>
@@ -26,7 +31,7 @@
 #include "smbuf/ipcutil_cuda.h"
 #endif
 
-#define _DEBUG 1
+// #define _DEBUG 1
 
 namespace {
 
@@ -42,7 +47,13 @@ void float_sleep(float seconds)
     select(0, nullptr, nullptr, nullptr, &t);
 }
 
-/* ---- Atomic spin-wait helpers (replaces System V semop blocking) ---- */
+/* ---- Blocking helpers (replaces System V semop blocking) ----
+
+   Fast path is a user-space atomic (no syscall); under contention we
+   spin briefly for the cache-hot case, then sleep in the kernel on a
+   futex so a stalled peer does not burn a CPU core. The counters live
+   in shared memory, so the futex key (shmem inode + offset) is the
+   same in every attached process. */
 
 static int get_optimal_spin_limit()
 {
@@ -66,42 +77,162 @@ static int get_optimal_spin_limit()
 }
 
 /* CPU relax for short spin loops */
-static inline void spin_pause(int& spins)
+static inline void cpu_relax()
 {
-    static int spin_limit = get_optimal_spin_limit();
-
-    if (spins < spin_limit) {
 #if defined(__x86_64__)
-        __asm__ volatile("pause");
+    __asm__ volatile("pause");
 #elif defined(__aarch64__)
-        __asm__ volatile("yield");
+    __asm__ volatile("yield");
 #endif
-        spins++;
-    } else {
-        sched_yield();
-    }
+}
+
+#ifdef __linux__
+/* Raw futex wrappers — shared (not PRIVATE) mode: the counters live in
+   SysV shared memory and are shared between processes. timeout_ms == 0
+   waits forever; otherwise the wait is abandoned after the slice. */
+static inline int futex_wait(int* addr, int expected, int timeout_ms)
+{
+    struct timespec ts;
+    ts.tv_sec = timeout_ms / 1000;
+    ts.tv_nsec = (timeout_ms % 1000) * 1000000L;
+    return static_cast<int>(syscall(
+        SYS_futex, addr, FUTEX_WAIT, expected, timeout_ms ? &ts : nullptr, nullptr, 0));
+}
+
+static inline int futex_wake(int* addr)
+{
+    return static_cast<int>(syscall(SYS_futex, addr, FUTEX_WAKE, 1, nullptr, nullptr, 0));
+}
+#endif
+
+/* True when a registered stop flag has been raised (e.g. by a SIGINT
+   handler). Blocking waits check this between futex slices so a signal
+   can abort them even when no data ever flows. */
+static inline bool interrupt_raised(const volatile int* flag)
+{
+    return flag && *flag;
 }
 
 /* Decrement an atomic counter, blocking until counter > 0.
    Replaces semop(sem, -1, 0) — the kernel-blocking decrement.
-   Uses GCC __atomic_* builtins (header-free, C/C++ compatible). */
-static inline int atomic_blocking_decrement(int* counter)
+   Uses GCC __atomic_* builtins (header-free, C/C++ compatible).
+
+   With `interrupt`, sleeps in 200 ms futex slices and returns -1 as soon
+   as the flag is raised; without it, waits indefinitely.
+
+   NB: must be a while(true) loop — in a do..while, `continue` jumps to
+   the condition, which would run the CAS with a stale old_val of 0 and
+   an uninitialized new_val, "succeed", and corrupt the counter. */
+static inline int atomic_blocking_decrement(int* counter, const volatile int* interrupt = nullptr)
 {
+    const int spin_limit = get_optimal_spin_limit();
     int spins = 0;
-    int old_val, new_val;
 
-    do {
-        old_val = __atomic_load_n(counter, __ATOMIC_SEQ_CST);
-        if (old_val <= 0) {
-            spin_pause(spins);
-            continue;
+    while (true) {
+        if (interrupt_raised(interrupt))
+            return -1;
+
+        int old_val = __atomic_load_n(counter, __ATOMIC_SEQ_CST);
+        if (old_val > 0) {
+            int new_val = old_val - 1;
+            if (__atomic_compare_exchange_n(
+                    counter, &old_val, new_val, 1, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                return new_val;
+            continue; /* raced with another update — retry immediately */
         }
-        spins = 0;
-        new_val = old_val - 1;
-    } while (!__atomic_compare_exchange_n(
-        counter, &old_val, new_val, 1, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
 
-    return new_val;
+        if (spins < spin_limit) {
+            cpu_relax();
+            spins++;
+        } else {
+#ifdef __linux__
+            /* Sleep until the value changes or the increment side wakes
+               us. EAGAIN (value moved), 0 (woken) or EINTR all simply
+               fall through and re-examine the counter. */
+            futex_wait(counter, old_val, interrupt ? 200 : 0);
+#else
+            sched_yield();
+#endif
+        }
+    }
+}
+
+/* Increment an atomic counter by delta and wake one waiting consumer.
+   The wake is unconditional: with at most one consumer parked per
+   counter this is the lost-wakeup-free protocol (a WAITERS-bit
+   optimization could skip the syscall when nobody waits, at the cost
+   of a much subtler protocol). */
+static inline void atomic_wake_add(int* counter, int delta)
+{
+    __atomic_fetch_add(counter, delta, __ATOMIC_SEQ_CST);
+#ifdef __linux__
+    futex_wake(counter);
+#endif
+}
+
+/* True when a reader process currently holds reader slot `semid'.
+   READER_CONN starts at 1; lock_read decrements it to 0 for as long as
+   the reader is attached. SEM_UNDO restores it if the reader crashes,
+   so this doubles as reader-liveness detection. */
+static bool reader_connected(int semid)
+{
+    return semid > -1 && semctl(semid, JUESMBUF_READER_CONN_SEM, GETVAL) == 0;
+}
+
+/* Take one "buffer cleared" ticket from reader `semid', abandoning the
+   wait if that reader disconnects (or crashes) while we are parked, or
+   if the interrupt flag is raised. Returns true when the ticket was
+   taken. */
+static bool take_clear_ticket(int* clear_count, int semid, const volatile int* interrupt = nullptr)
+{
+    const int spin_limit = get_optimal_spin_limit();
+    int spins = 0;
+
+    while (true) {
+        if (interrupt_raised(interrupt))
+            return false;
+
+        int old_val = __atomic_load_n(clear_count, __ATOMIC_SEQ_CST);
+        if (old_val > 0) {
+            int new_val = old_val - 1;
+            if (__atomic_compare_exchange_n(
+                    clear_count, &old_val, new_val, 1, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+                return true;
+            continue; /* raced with another update — retry immediately */
+        }
+
+        if (!reader_connected(semid))
+            return false; /* reader is gone — stop waiting on it */
+
+        if (spins < spin_limit) {
+            cpu_relax();
+            spins++;
+        } else {
+#ifdef __linux__
+            /* Bounded slice: on timeout we re-check reader liveness. */
+            futex_wait(clear_count, old_val, 200);
+#else
+            float_sleep(0.2);
+#endif
+        }
+    }
+}
+
+/* Sleep until at least one configured reader is connected, so the
+   writer applies backpressure instead of overwriting data that nobody
+   has consumed yet. Returns false when the interrupt flag is raised. */
+static bool wait_for_any_reader_connected(const std::vector<int>& semids,
+                                          const volatile int* interrupt = nullptr)
+{
+    while (true) {
+        for (int semid : semids) {
+            if (reader_connected(semid))
+                return true;
+        }
+        if (interrupt_raised(interrupt))
+            return false;
+        float_sleep(0.05);
+    }
 }
 
 } // anonymous namespace
@@ -287,8 +418,9 @@ int IpcBuf::buf_get(int flag, int n_readers)
     fprintf(stderr, "ipcbuf_get: semid=%d\n", semid_connect_);
 #endif
 
-    // Shared memory data semaphores
-    semid_data_.resize(sync_->n_readers);
+    // Shared memory data semaphores — entries are -1 until allocated so
+    // teardown_resources() can skip what was never created.
+    semid_data_.assign(sync_->n_readers, -1);
     for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
         semid_data_[iread] = semget(sync_->semkey_data[iread], JUESMBUF_DATA_NSEM, flag);
         if (semid_data_[iread] < 0) {
@@ -305,9 +437,10 @@ int IpcBuf::buf_get(int flag, int n_readers)
 #endif
     }
 
-    buffer_.resize(sync_->nbufs);
-    shm_addr_.resize(sync_->nbufs);
-    shmid_.resize(sync_->nbufs);
+    // Same sentinel convention for the per-buffer vectors.
+    buffer_.assign(sync_->nbufs, nullptr);
+    shm_addr_.assign(sync_->nbufs, nullptr);
+    shmid_.assign(sync_->nbufs, -1);
 
     for (uint64_t ibuf = 0; ibuf < sync_->nbufs; ++ibuf) {
 #ifdef HAVE_CUDA
@@ -421,6 +554,7 @@ int IpcBuf::create(key_t key,
     retval = buf_get(flag, static_cast<int>(num_readers));
     if (retval < 0) {
         fprintf(stderr, "ipcbuf_create: ipcbuf_get error\n");
+        teardown_resources();
         return -1;
     }
 
@@ -432,6 +566,7 @@ int IpcBuf::create(key_t key,
     retval = ipc_semop(semid_connect_, JUESMBUF_WRITE_SEM, 1, 0);
     if (retval < 0) {
         fprintf(stderr, "ipcbuf_create: error incrementing WRITE\n");
+        teardown_resources();
         return -1;
     }
 
@@ -439,6 +574,7 @@ int IpcBuf::create(key_t key,
         semid_connect_, JUESMBUF_READ_SEM, static_cast<short>(sync_->n_readers), 0);
     if (retval < 0) {
         fprintf(stderr, "ipcbuf_create: error incrementing READ\n");
+        teardown_resources();
         return -1;
     }
 
@@ -449,6 +585,7 @@ int IpcBuf::create(key_t key,
             fprintf(stderr,
                     "ipcbuf_create: error incrementing SODACK for reader %ld\n",
                     iread);
+            teardown_resources();
             return -1;
         }
 
@@ -457,6 +594,7 @@ int IpcBuf::create(key_t key,
             fprintf(stderr,
                     "ipcbuf_create: error incrementing EODACK for reader %ld\n",
                     iread);
+            teardown_resources();
             return -1;
         }
 
@@ -465,6 +603,7 @@ int IpcBuf::create(key_t key,
             fprintf(stderr,
                     "ipcbuf_create: error incrementing READER_CONN for reader %ld\n",
                     iread);
+            teardown_resources();
             return -1;
         }
     }
@@ -564,8 +703,75 @@ int IpcBuf::disconnect()
 }
 
 /* ====================================================================
-   Lifetime: destroy
+   Lifetime: teardown_resources / destroy
    ==================================================================== */
+
+void IpcBuf::teardown_resources()
+{
+    if (sync_) {
+        for (size_t iread = 0; iread < semid_data_.size(); ++iread) {
+            if (semid_data_[iread] > -1 && semctl(semid_data_[iread], 0, IPC_RMID) < 0)
+                perror("ipcbuf_teardown: semctl");
+            semid_data_[iread] = -1;
+        }
+
+        // The connect semaphore is acquired by buf_get in both the create
+        // and connect paths. Removing the per-reader sets above but not this
+        // one leaks it across destroys, so recreating the same key then
+        // fails with EEXIST.
+        if (semid_connect_ > -1 && semctl(semid_connect_, 0, IPC_RMID) < 0)
+            perror("ipcbuf_teardown: connect semctl");
+        semid_connect_ = -1;
+
+        for (uint64_t ibuf = 0; ibuf < sync_->nbufs && ibuf < buffer_.size(); ++ibuf) {
+#ifdef _DEBUG
+            fprintf(stderr, "ipcbuf_teardown: id[%ld]=%x\n", ibuf, shmid_[ibuf]);
+#endif
+
+#ifdef HAVE_CUDA
+            if (sync_->on_device_id >= 0) {
+                // Free the CUDA memory allocation on device
+                if (buffer_[ibuf])
+                    ipc_dealloc_cuda(buffer_[ibuf], sync_->on_device_id);
+                // No shmdt or shmctl needed — the cudaIpcMemHandle_t is
+                // embedded in the sync shm (cleaned up below).
+            } else
+#endif
+            {
+                // Detach from the shared memory segment
+                if (buffer_[ibuf] && shmdt(buffer_[ibuf]) < 0)
+                    perror("ipcbuf_teardown: shmdt(buffer)");
+            }
+
+            // Only destroy shm segments for CPU buffers; CUDA buffers have
+            // shmid_ = -1
+            if (ibuf < shmid_.size() && shmid_[ibuf] > -1 &&
+                shmctl(shmid_[ibuf], IPC_RMID, nullptr) < 0)
+                perror("ipcbuf_teardown: buf shmctl");
+        }
+
+        if (shmdt(sync_) < 0)
+            perror("ipcbuf_teardown: shmdt(sync)");
+        if (syncid_ > -1 && shmctl(syncid_, IPC_RMID, nullptr) < 0)
+            perror("ipcbuf_teardown: sync shmctl");
+    }
+
+    sync_ = nullptr;
+    syncid_ = -1;
+    count_ = nullptr;
+    shmkey_ = nullptr;
+#ifdef HAVE_CUDA
+    cuda_handles_ = nullptr;
+#endif
+
+    semid_data_.clear();
+    shmid_.clear();
+    buffer_.clear();
+    shm_addr_.clear();
+
+    state_ = State::DISCONNECTED;
+    iread_ = -1;
+}
 
 int IpcBuf::destroy()
 {
@@ -578,64 +784,7 @@ int IpcBuf::destroy()
     fprintf(stderr, "ipcbuf_destroy: semid_connect=%d\n", semid_connect_);
 #endif
 
-    for (uint64_t iread = 0; iread < sync_->n_readers; iread++) {
-        if (semid_data_[iread] > -1 && semctl(semid_data_[iread], 0, IPC_RMID) < 0)
-            perror("ipcbuf_destroy: semctl");
-        semid_data_[iread] = -1;
-    }
-
-    // The connect semaphore is acquired by buf_get in both the create and
-    // connect paths. Removing the per-reader sets above but not this one leaks
-    // it across destroys, so recreating the same key then fails with EEXIST.
-    if (semid_connect_ > -1 && semctl(semid_connect_, 0, IPC_RMID) < 0)
-        perror("ipcbuf_destroy: connect semctl");
-    semid_connect_ = -1;
-
-    for (uint64_t ibuf = 0; ibuf < sync_->nbufs; ++ibuf) {
-#ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_destroy: id[%ld]=%x\n", ibuf, shmid_[ibuf]);
-#endif
-
-#ifdef HAVE_CUDA
-        if (sync_->on_device_id >= 0) {
-            // Free the CUDA memory allocation on device
-            ipc_dealloc_cuda(buffer_[ibuf], sync_->on_device_id);
-            // No shmdt or shmctl needed — the cudaIpcMemHandle_t is embedded
-            // in the sync shm (cleaned up below).
-        } else
-#endif
-        {
-            // Detach from the shared memory segment
-            if (buffer_[ibuf] && shmdt(buffer_[ibuf]) < 0)
-                perror("ipcbuf_destroy: shmdt(buffer)");
-        }
-
-        if (buffer_[ibuf])
-            buffer_[ibuf] = nullptr;
-
-        // Only destroy shm segments for CPU buffers; CUDA buffers have shmid_ = -1
-        if (shmid_[ibuf] > -1 && shmctl(shmid_[ibuf], IPC_RMID, nullptr) < 0)
-            perror("ipcbuf_destroy: buf shmctl");
-    }
-
-    buffer_.clear();
-    shmid_.clear();
-    semid_data_.clear();
-
-#ifdef _DEBUG
-    fprintf(stderr, "ipcbuf_destroy: syncid=%d\n", syncid_);
-#endif
-
-    if (sync_ && shmdt(sync_) < 0)
-        perror("ipcbuf_destroy: shmdt(sync)");
-    if (syncid_ > -1 && shmctl(syncid_, IPC_RMID, nullptr) < 0)
-        perror("ipcbuf_destroy: sync shmctl");
-
-    sync_ = nullptr;
-    syncid_ = -1;
-
-    state_ = State::DISCONNECTED;
-    iread_ = -1;
+    teardown_resources();
 
     return 0;
 }
@@ -812,6 +961,10 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
     }
 
     for (uint64_t iread = 0; iread < sync_->n_readers; iread++) {
+        /* Only attached readers acknowledge SOD; an absent reader would
+           drain its SODACK budget without ever answering. */
+        if (!reader_connected(semid_data_[iread]))
+            continue;
 #ifdef _DEBUG
         fprintf(stderr,
                 "ipcbuf_enable_sod: decrement SODACK[%ld]=%d\n",
@@ -872,8 +1025,7 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
                 new_bufs);
 #endif
         if (new_bufs)
-            __atomic_fetch_add(
-                &sync_->full_count[iread], static_cast<int>(new_bufs), __ATOMIC_SEQ_CST);
+            atomic_wake_add(&sync_->full_count[iread], static_cast<int>(new_bufs));
     }
 
 #ifdef _DEBUG
@@ -916,23 +1068,11 @@ char* IpcBuf::get_next_write()
     fprintf(stderr, "ipcbuf_get_next_write: count[%ld]=%d\n", ibuf, count_[ibuf]);
 #endif
 
-    while (count_[ibuf]) {
-#ifdef _DEBUG
-        fprintf(stderr, "ipcbuf_get_next_write: count[%ld]=%u\n", ibuf, count_[ibuf]);
-#endif
-        /* Decrement each reader's clear_count — blocks if any reader
-           hasn't yet cleared this buffer slot. */
-        for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
-#ifdef _DEBUG
-            fprintf(stderr,
-                    "ipcbuf_get_next_write: decrement clear_count[%ld]=%d\n",
-                    iread,
-                    __atomic_load_n(&sync_->clear_count[iread], __ATOMIC_SEQ_CST));
-#endif
-            atomic_blocking_decrement(&sync_->clear_count[iread]);
-        }
-
-        count_[ibuf]--;
+    /* Block until the slot is reclaimable (all connected readers have
+       cleared it). */
+    if (!wait_for_clear(ibuf)) {
+        fprintf(stderr, "ipcbuf_get_next_write: interrupted\n");
+        return nullptr;
     }
 
     /* Increment the next write buffer count */
@@ -964,19 +1104,12 @@ int IpcBuf::zero_next_write()
     // Get the next buffer to be written
     uint64_t next_buf = (sync_->w_buf_next) % sync_->nbufs;
 
-    bool have_cleared = false;
-    while (!have_cleared) {
-        have_cleared = true;
-        // Check that each reader has at least 1 clear buffer
-        for (unsigned iread = 0; iread < sync_->n_readers; ++iread) {
-            if (__atomic_load_n(&sync_->clear_count[iread], __ATOMIC_SEQ_CST) == 0) {
-                have_cleared = false;
-                break;
-            }
-        }
-        if (!have_cleared) {
-            float_sleep(0.01);
-        }
+    /* Wait for the slot to be reclaimable using the same protocol as
+       get_next_write, so zeroing never deadlocks on a fresh ring with
+       no reader attached (count_[slot] == 0 => zero immediately). */
+    if (!wait_for_clear(next_buf)) {
+        fprintf(stderr, "ipcbuf_zero_next_write: interrupted\n");
+        return -1;
     }
 
 #ifdef HAVE_CUDA
@@ -1032,6 +1165,10 @@ int IpcBuf::mark_filled(uint64_t nbytes)
 #endif
 
         for (unsigned iread = 0; iread < sync_->n_readers; ++iread) {
+            /* Only readers that are attached will ever acknowledge; an
+               absent reader's EODACK budget must not be drained. */
+            if (!reader_connected(semid_data_[iread]))
+                continue;
 #ifdef _DEBUG
             fprintf(stderr,
                     "ipcbuf_mark_filled: decrement EODACK=%d\n",
@@ -1087,7 +1224,11 @@ int IpcBuf::mark_filled(uint64_t nbytes)
                 iread,
                 __atomic_load_n(&sync_->full_count[iread], __ATOMIC_SEQ_CST));
 #endif
-        __atomic_fetch_add(&sync_->full_count[iread], 1, __ATOMIC_SEQ_CST);
+        /* Unconditional on purpose: full_count[i] must stay equal to
+           (w_buf_curr - r_bufs[i]) so a reader attaching mid-stream
+           still lines up with the buffer indices. A permanently absent
+           reader's counter simply wraps (nobody reads it). */
+        atomic_wake_add(&sync_->full_count[iread], 1);
     }
 
 #ifdef _DEBUG
@@ -1098,6 +1239,54 @@ int IpcBuf::mark_filled(uint64_t nbytes)
 #endif
 
     return 0;
+}
+
+/* ====================================================================
+   Writer: wait_for_clear — block until a buffer slot is reclaimable
+   ==================================================================== */
+
+bool IpcBuf::wait_for_clear(uint64_t ibuf)
+{
+    while (count_[ibuf]) {
+        if (interrupt_raised(interrupt_))
+            return false;
+
+        bool saw_connected = false;
+        bool progressed = false;
+
+        /* Consume one "cleared" ticket from every attached reader; an
+           unattached reader holds nothing (it was skipped when the
+           buffer was offered, or has already released its tickets). */
+        for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
+            int semid = semid_data_[iread];
+            if (!reader_connected(semid))
+                continue;
+            saw_connected = true;
+            if (take_clear_ticket(&sync_->clear_count[iread], semid, interrupt_))
+                progressed = true;
+        }
+
+        /* take_clear_ticket also returns false on interrupt — check
+           before treating it as "reader vanished". */
+        if (interrupt_raised(interrupt_))
+            return false;
+
+        if (progressed) {
+            count_[ibuf]--;
+        } else if (!saw_connected) {
+            /* Nobody is attached at all: apply backpressure — wait for
+               a reader to connect rather than overwrite data nobody
+               has consumed. */
+            if (!wait_for_any_reader_connected(semid_data_, interrupt_))
+                return false;
+        } else {
+            /* Readers were attached but vanished while we waited
+               (crash or unlock): reclaim the slot rather than stall
+               the whole pipeline on a dead reader. */
+            count_[ibuf]--;
+        }
+    }
+    return true;
 }
 
 /* ====================================================================
@@ -1335,6 +1524,17 @@ int IpcBuf::hard_reset()
         sync_->r_xfers[iread] = 0;
     }
 
+    /* Also wipe the occupancy counters: leftover tickets from before
+       the reset would otherwise gate the writer's next pass on clears
+       that will never come (or let it reclaim live slots for free). */
+    for (uint64_t ibuf = 0; ibuf < sync_->nbufs; ++ibuf)
+        count_[ibuf] = 0;
+
+    for (uint64_t iread = 0; iread < JUESMBUF_READERS; ++iread) {
+        __atomic_store_n(&sync_->full_count[iread], 0, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&sync_->clear_count[iread], 0, __ATOMIC_SEQ_CST);
+    }
+
     for (uint64_t ibuf = 0; ibuf < JUESMBUF_XFERS; ibuf++) {
         sync_->s_buf[ibuf] = 0;
         sync_->s_byte[ibuf] = 0;
@@ -1570,7 +1770,12 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
                 __atomic_load_n(&id->get_sync_ptr()->full_count[iread], __ATOMIC_SEQ_CST));
 #endif
         // Block until full_count > 0, then atomically decrement
-        atomic_blocking_decrement(&id->get_sync_ptr()->full_count[iread]);
+        if (atomic_blocking_decrement(&id->get_sync_ptr()->full_count[iread],
+                                      id->get_interrupt())
+            < 0) {
+            fprintf(stderr, "ipcbuf_get_next_read: interrupted\n");
+            return nullptr;
+        }
 #ifdef _DEBUG
         fprintf(
             stderr, "ipcbuf_get_next_read: decrement[%d] full_count worked!\n", iread);
@@ -1821,7 +2026,8 @@ int IpcBuf::mark_cleared()
             __atomic_load_n(&sync_->clear_count[iread_], __ATOMIC_SEQ_CST));
 #endif
 
-    __atomic_fetch_add(&sync_->clear_count[iread_], 1, __ATOMIC_SEQ_CST);
+    /* Wake the writer in case it is parked waiting for this ticket. */
+    atomic_wake_add(&sync_->clear_count[iread_], 1);
 
     if (sync_->eod[xfer_] && sync_->r_bufs[iread_] == sync_->e_buf[xfer_]) {
 #ifdef _DEBUG

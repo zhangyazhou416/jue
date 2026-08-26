@@ -99,6 +99,13 @@ char* DataBlockRead::read_header()
     uint64_t block_id = 0;
     char* header_buf = header_block->get_next_read(&block_id);
     if (!header_buf) {
+        const volatile int* intr = header_block->get_interrupt();
+        if (intr && *intr) {
+            /* Interrupted (e.g. Ctrl-C) while parked waiting for the
+               header: not an error, let the caller exit cleanly. */
+            fprintf(stderr, "jue::DataBlockRead::read_header() interrupted\n");
+            return nullptr;
+        }
         fprintf(stderr,
                 "jue::DataBlockRead::read_header() could not get next header buffer\n");
         exit(-1);
@@ -145,6 +152,13 @@ void* DataBlockRead::open_block()
 
     curr_buf = (void*)data_block->open_block_read(&curr_buf_bytes, &curr_buf_id);
     if (!curr_buf) {
+        const volatile int* intr = data_block->get_interrupt();
+        if (intr && *intr) {
+            /* Interrupted (e.g. Ctrl-C) while parked waiting for data:
+               not an error, let the caller's loop exit cleanly. */
+            fprintf(stderr, "jue::DataBlockRead::open_block() interrupted\n");
+            return NULL;
+        }
         fprintf(stderr,
                 "jue::DataBlockRead::open_block() failed to open block for reading\n");
         exit(-1);

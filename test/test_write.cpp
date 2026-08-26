@@ -127,6 +127,10 @@ int main(int argc, char* argv[])
         return -1;
     }
 
+    // Ctrl-C must stop the writer even while it is parked waiting for a
+    // reader to clear buffers: register the signal flag with the block.
+    db->set_interrupt(&g_stop);
+
     uint64_t buf_size = db->get_data_bufsz();
     if (buf_size == 0) {
         fprintf(stderr,

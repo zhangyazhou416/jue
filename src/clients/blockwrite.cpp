@@ -229,8 +229,12 @@ void* DataBlockWrite::open_block()
     uint64_t curr_buf_id_local = 0;
     curr_buf = (void*)data_block->open_block_write(&curr_buf_id_local);
     if (!curr_buf) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::open_block() failed to open block for writing\n");
+        const volatile int* intr = data_block->get_interrupt();
+        if (!(intr && *intr))
+            fprintf(stderr,
+                    "jue::DataBlockWrite::open_block() failed to open block for writing\n");
+        /* Interrupted (e.g. Ctrl-C) while parked waiting for a clear:
+           not an error — return NULL and let the caller's loop exit. */
         return NULL;
     }
 

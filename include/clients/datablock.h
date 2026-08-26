@@ -59,6 +59,18 @@ public:
 
     void unregister_cuda();
 
+    /*! Register an async-signal-safe stop flag (set e.g. by a SIGINT
+        handler). Blocking on open_block() then aborts within ~200 ms
+        instead of parking until data flows. Applies to both the data
+        and header blocks. */
+    void set_interrupt(volatile int* flag)
+    {
+        if (data_block)
+            data_block->set_interrupt(flag);
+        if (header_block)
+            header_block->set_interrupt(flag);
+    }
+
 protected:
     std::unique_ptr<IpcBuf> header_block;
 
