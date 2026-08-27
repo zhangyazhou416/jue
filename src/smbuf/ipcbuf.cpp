@@ -108,10 +108,7 @@ static inline int futex_wake(int* addr)
 /* True when a registered stop flag has been raised (e.g. by a SIGINT
    handler). Blocking waits check this between futex slices so a signal
    can abort them even when no data ever flows. */
-static inline bool interrupt_raised(const volatile int* flag)
-{
-    return flag && *flag;
-}
+static inline bool interrupt_raised(const volatile int* flag) { return flag && *flag; }
 
 /* Decrement an atomic counter, blocking until counter > 0.
    Replaces semop(sem, -1, 0) — the kernel-blocking decrement.
@@ -123,7 +120,8 @@ static inline bool interrupt_raised(const volatile int* flag)
    NB: must be a while(true) loop — in a do..while, `continue` jumps to
    the condition, which would run the CAS with a stale old_val of 0 and
    an uninitialized new_val, "succeed", and corrupt the counter. */
-static inline int atomic_blocking_decrement(int* counter, const volatile int* interrupt = nullptr)
+static inline int atomic_blocking_decrement(int* counter,
+                                            const volatile int* interrupt = nullptr)
 {
     const int spin_limit = get_optimal_spin_limit();
     int spins = 0;
@@ -183,7 +181,8 @@ static bool reader_connected(int semid)
    wait if that reader disconnects (or crashes) while we are parked, or
    if the interrupt flag is raised. Returns true when the ticket was
    taken. */
-static bool take_clear_ticket(int* clear_count, int semid, const volatile int* interrupt = nullptr)
+static bool
+take_clear_ticket(int* clear_count, int semid, const volatile int* interrupt = nullptr)
 {
     const int spin_limit = get_optimal_spin_limit();
     int spins = 0;
@@ -195,8 +194,12 @@ static bool take_clear_ticket(int* clear_count, int semid, const volatile int* i
         int old_val = __atomic_load_n(clear_count, __ATOMIC_SEQ_CST);
         if (old_val > 0) {
             int new_val = old_val - 1;
-            if (__atomic_compare_exchange_n(
-                    clear_count, &old_val, new_val, 1, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            if (__atomic_compare_exchange_n(clear_count,
+                                            &old_val,
+                                            new_val,
+                                            1,
+                                            __ATOMIC_SEQ_CST,
+                                            __ATOMIC_SEQ_CST))
                 return true;
             continue; /* raced with another update — retry immediately */
         }
@@ -1350,7 +1353,10 @@ uint64_t IpcBuf::get_write_count_xfer() const { return sync_->w_xfer; }
 
 uint64_t IpcBuf::get_read_count() const { return sync_->r_bufs[0]; }
 
-uint64_t IpcBuf::get_read_count_iread(unsigned iread) const { return sync_->r_bufs[iread]; }
+uint64_t IpcBuf::get_read_count_iread(unsigned iread) const
+{
+    return sync_->r_bufs[iread];
+}
 
 uint64_t IpcBuf::get_read_index() const { return sync_->r_bufs[0] % sync_->nbufs; }
 
@@ -1764,15 +1770,15 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 
     if (id->is_reader()) {
 #ifdef _DEBUG
-        fprintf(stderr,
-                "ipcbuf_get_next_read: decrement[%d] full_count=%d\n",
-                iread,
-                __atomic_load_n(&id->get_sync_ptr()->full_count[iread], __ATOMIC_SEQ_CST));
+        fprintf(
+            stderr,
+            "ipcbuf_get_next_read: decrement[%d] full_count=%d\n",
+            iread,
+            __atomic_load_n(&id->get_sync_ptr()->full_count[iread], __ATOMIC_SEQ_CST));
 #endif
         // Block until full_count > 0, then atomically decrement
         if (atomic_blocking_decrement(&id->get_sync_ptr()->full_count[iread],
-                                      id->get_interrupt())
-            < 0) {
+                                      id->get_interrupt()) < 0) {
             fprintf(stderr, "ipcbuf_get_next_read: interrupted\n");
             return nullptr;
         }
@@ -1805,7 +1811,8 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 #endif
 
             /* Increment the start-of-data acknowledgement semaphore */
-            if (ipc_semop(id->get_semid_data_at(iread), JUESMBUF_SODACK_SEM, 1, flag) < 0) {
+            if (ipc_semop(id->get_semid_data_at(iread), JUESMBUF_SODACK_SEM, 1, flag) <
+                0) {
                 fprintf(stderr, "ipcbuf_get_next_read: error increment SODACK\n");
                 return nullptr;
             }
@@ -1862,8 +1869,10 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
                 id->get_xfer(),
                 id->get_sync_ptr()->e_buf[id->get_xfer()]);
 #endif
-            if (id->get_sync_ptr()->eod[id->get_xfer()] && id->get_sync_ptr()->r_bufs[iread] &&
-                id->get_sync_ptr()->r_bufs[iread] == id->get_sync_ptr()->e_buf[id->get_xfer()]) {
+            if (id->get_sync_ptr()->eod[id->get_xfer()] &&
+                id->get_sync_ptr()->r_bufs[iread] &&
+                id->get_sync_ptr()->r_bufs[iread] ==
+                    id->get_sync_ptr()->e_buf[id->get_xfer()]) {
                 id->set_state(State::VSTOP);
                 break;
             }
@@ -1871,8 +1880,10 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
             float_sleep(0.1);
         }
 
-        if (id->get_viewbuf() + id->get_sync_ptr()->nbufs < id->get_sync_ptr()->w_buf_curr) {
-            id->set_viewbuf(id->get_sync_ptr()->w_buf_curr - id->get_sync_ptr()->nbufs + 1);
+        if (id->get_viewbuf() + id->get_sync_ptr()->nbufs <
+            id->get_sync_ptr()->w_buf_curr) {
+            id->set_viewbuf(id->get_sync_ptr()->w_buf_curr - id->get_sync_ptr()->nbufs +
+                            1);
         }
 
         ibuf_val = id->get_viewbuf();
@@ -1886,7 +1897,8 @@ static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 
     if (bytes) {
         if (id->get_sync_ptr()->eod[id->get_xfer()] &&
-            id->get_sync_ptr()->r_bufs[iread] == id->get_sync_ptr()->e_buf[id->get_xfer()]) {
+            id->get_sync_ptr()->r_bufs[iread] ==
+                id->get_sync_ptr()->e_buf[id->get_xfer()]) {
             *bytes = id->get_sync_ptr()->e_byte[id->get_xfer()] - start_byte;
         } else {
             *bytes = id->get_sync_ptr()->bufsz - start_byte;

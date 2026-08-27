@@ -28,11 +28,12 @@ set(PYTHON_BINDINGS_SRC
     bindings/python_bindings.cpp
     bindings/ipcbuf_py.cpp
     bindings/ipcio_py.cpp
+    bindings/datablock_py.cpp
 )
 
 JUE_PYBIND_MAKE(jue
     SOURCES ${PYTHON_BINDINGS_SRC}
-    LINK_LIBS juebuffer
+    LINK_LIBS juebuffer jueclients
     INCLUDE_DIRS
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/3rdparty/pybind11/include

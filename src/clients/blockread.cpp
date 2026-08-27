@@ -32,7 +32,8 @@ void DataBlockRead::lock()
     }
 
     if (data_block->begin_reading() < 0) {
-        fprintf(stderr, "jue::DataBlockRead::lock() could not begin reading data block\n");
+        fprintf(stderr,
+                "jue::DataBlockRead::lock() could not begin reading data block\n");
         exit(-1);
     }
 
@@ -87,7 +88,8 @@ void DataBlockRead::close()
 char* DataBlockRead::read_header()
 {
     if (!connected) {
-        fprintf(stderr, "jue::DataBlockRead::read_header() not connected to data block\n");
+        fprintf(stderr,
+                "jue::DataBlockRead::read_header() not connected to data block\n");
         exit(-1);
     }
 
@@ -172,7 +174,8 @@ uint64_t DataBlockRead::get_buf_bytes() { return curr_buf_bytes; }
 ssize_t DataBlockRead::close_block(uint64_t nbytes)
 {
     if (!connected) {
-        fprintf(stderr, "jue::DataBlockRead::close_block() not connected to data block\n");
+        fprintf(stderr,
+                "jue::DataBlockRead::close_block() not connected to data block\n");
         exit(-1);
     }
 
@@ -192,7 +195,8 @@ size_t DataBlockRead::read(void* ptr, size_t bytes)
 
     // check for EOD prior to reading
     if (data_block->eod()) {
-        fprintf(stderr, "jue::DataBlockRead::read() EoD true on data block, returning 0\n");
+        fprintf(stderr,
+                "jue::DataBlockRead::read() EoD true on data block, returning 0\n");
         return bytes_read;
     }
 

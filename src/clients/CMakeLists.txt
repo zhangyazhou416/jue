@@ -1,11 +1,5 @@
 set(libclients_src
-
     asciiheader.cpp
-
-    # client.cpp
-    # readclient.cpp
-    # viewclient.cpp
-    # writeclient.cpp
     datablock.cpp
     blockwrite.cpp
     blockread.cpp

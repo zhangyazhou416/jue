@@ -196,15 +196,25 @@ int main(int argc, char* argv[])
         }
 
         fill_block((char*)data, buf_size, block);
-  
+
+        // if (i == 4) {
+        //     /* Force stop: closing a block with fewer bytes than bufsz ends
+        //        the transfer — mark_filled raises end-of-data on this xfer,
+        //        so the reader sees this short block as the last one. */
+        //     if (db->close_block(1) < 0) {
+        //         fprintf(stderr, "test_write: close_block failed\n");
+        //         break;
+        //     }
+        //     printf("%ld\n", i++);
+        //     break;
+        // }
+
         if (db->close_block(buf_size) < 0) {
-            fprintf(stderr, "test_read: close_block failed\n");
+            fprintf(stderr, "test_write: close_block failed\n");
             break;
         }
 
         printf("%ld\n", i++);
-
-   
     }
 
     // Raising end-of-data lets a running reader finish cleanly.

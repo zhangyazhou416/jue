@@ -5,6 +5,7 @@ namespace py = pybind11;
 // Forward declarations — each binding lives in its own .cpp file.
 void bind_ipcbuf(py::module_& m);
 void bind_ipcio(py::module_& m);
+void bind_datablock(py::module_& m);
 
 PYBIND11_MODULE(jue, m)
 {
@@ -12,4 +13,5 @@ PYBIND11_MODULE(jue, m)
 
     bind_ipcbuf(m);
     bind_ipcio(m);
+    bind_datablock(m);
 }

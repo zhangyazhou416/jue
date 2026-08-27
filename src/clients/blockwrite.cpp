@@ -47,8 +47,9 @@ void DataBlockWrite::set_device(int id)
     dev_bytes = data_bufsz;
     error_id = cudaMalloc(&(dev_ptr), dev_bytes);
     if (error_id != cudaSuccess)
-        fprintf(stderr, "jue::DataBlockWrite::set_device() could not allocate bytes for "
-                        "dev_ptr\n");
+        fprintf(stderr,
+                "jue::DataBlockWrite::set_device() could not allocate bytes for "
+                "dev_ptr\n");
 #else
     fprintf(stderr,
             "jue::DataBlockWrite::set_device() not CUDA support compiled, cannot "
@@ -65,7 +66,8 @@ void DataBlockWrite::open()
     }
 
     if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::open() data block not locked for writing\n");
+        fprintf(stderr,
+                "jue::DataBlockWrite::open() data block not locked for writing\n");
         exit(-1);
     }
 
@@ -121,8 +123,7 @@ void DataBlockWrite::close()
 
     if (data_block->is_open()) {
         if (data_block->close() < 0) {
-            fprintf(stderr,
-                    "jue::DataBlockWrite::close() could not close data block\n");
+            fprintf(stderr, "jue::DataBlockWrite::close() could not close data block\n");
             exit(-1);
         }
     }
@@ -192,7 +193,8 @@ void DataBlockWrite::write_header(const char* header)
 ssize_t DataBlockWrite::write_data(void* ptr, size_t bytes)
 {
     if (!connected) {
-        fprintf(stderr, "jue::DataBlockWrite::write_data() not connected to data block\n");
+        fprintf(stderr,
+                "jue::DataBlockWrite::write_data() not connected to data block\n");
         exit(-1);
     }
 
@@ -231,8 +233,9 @@ void* DataBlockWrite::open_block()
     if (!curr_buf) {
         const volatile int* intr = data_block->get_interrupt();
         if (!(intr && *intr))
-            fprintf(stderr,
-                    "jue::DataBlockWrite::open_block() failed to open block for writing\n");
+            fprintf(
+                stderr,
+                "jue::DataBlockWrite::open_block() failed to open block for writing\n");
         /* Interrupted (e.g. Ctrl-C) while parked waiting for a clear:
            not an error — return NULL and let the caller's loop exit. */
         return NULL;
@@ -296,8 +299,7 @@ void DataBlockWrite::zero_next_block()
     }
 
     if (!locked) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::zero_next_block() not locked as writer\n");
+        fprintf(stderr, "jue::DataBlockWrite::zero_next_block() not locked as writer\n");
         exit(-1);
     }
 
