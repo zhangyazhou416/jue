@@ -54,6 +54,22 @@ const char* state_name(State s);
    Not copyable — shared memory and semaphore resources are unique.
    Movable — ownership can be transferred.
 
+   Concurrency contract:
+     * One role per process instance: a single writer XOR up to n_readers
+       readers (plus any number of non-consuming viewers). A single IpcBuf
+       object is NOT safe for concurrent use by multiple threads —
+       serialize access externally or use one object per thread.
+     * Cross-process safety is provided: a crashed reader cannot deadlock
+       the writer (its clear tickets are abandoned when liveness is lost),
+       and blocking waits abort within ~200 ms of the registered interrupt
+       flag being raised.
+
+   Failure contract:
+     * Blocking calls (get_next_write, get_next_read, zero_next_write,
+       get_next_readable) return nullptr on abort; call was_interrupted()
+       to distinguish "the registered interrupt flag was raised" from
+       end-of-data or a hard error.
+
    *********************************************************************** */
 class IpcBuf
 {
@@ -230,11 +246,20 @@ public:
 
     /*! Register an async-signal-safe stop flag (e.g. set to 1 by a SIGINT
      *  handler; volatile sig_atomic_t is volatile int on Linux). All
-     *  blocking waits — get_next_write, zero_next_write, get_next_read —
-     *  wake within ~200 ms, see the flag, and abort with an error instead
-     *  of parking in the kernel until data flows. */
+     *  blocking waits — get_next_write, zero_next_write, get_next_read,
+     *  get_next_readable — wake within ~200 ms, see the flag, and abort
+     *  with an error instead of parking in the kernel until data flows. */
     void set_interrupt(volatile int* flag) { interrupt_ = flag; }
     const volatile int* get_interrupt() const { return interrupt_; }
+
+    /* ---- Failure diagnostics ---- */
+
+    /*! True when the most recent blocking call (get_next_write,
+     *  get_next_read, get_next_readable, zero_next_write) returned early
+     *  because the registered interrupt flag was raised — as opposed to
+     *  reaching end-of-data or a hard error. Cleared at the start of each
+     *  blocking call. */
+    bool was_interrupted() const { return interrupted_; }
 
 protected:
     /* ---- Internal helpers ---- */
@@ -261,6 +286,16 @@ protected:
     uint64_t tell(uint64_t bufnum) const;
 
     void move_from(IpcBuf&& other) noexcept;
+
+    /* Shared work function behind get_next_read: handles both the reader
+       path (full-ticket decrement, SOD ack) and the viewer path (non-
+       consuming, futex-sliced wait). Static so it can manipulate
+       interrupted_ without a public setter. */
+    static char* get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag);
+
+    /* Set when a registered interrupt flag aborted the most recent
+       blocking call; cleared at the start of every blocking call. */
+    bool interrupted_ = false;
 
     /* ---- Member data ---- */
 

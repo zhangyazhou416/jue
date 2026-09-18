@@ -30,11 +30,12 @@ static inline void stream_destroy(cudaStream_t& stream)
         stream = nullptr;
     }
 }
-static inline void stream_sync_checked(cudaStream_t stream)
+static inline cudaError_t stream_sync_checked(cudaStream_t stream)
 {
     if (stream) {
-        cudaStreamSynchronize(stream);
+        return cudaStreamSynchronize(stream);
     }
+    return cudaSuccess;
 }
 #endif
 
@@ -469,8 +470,16 @@ int IpcIO::stop_close(bool unlock)
             }
 
 #ifdef HAVE_CUDA
-            if (get_device_id() >= 0)
-                stream_sync_checked(stream_); // ensure all async H→D completed
+            if (get_device_id() >= 0) {
+                // Ensure all async H→D completed before publishing the data
+                cudaError_t err = stream_sync_checked(stream_);
+                if (err != cudaSuccess) {
+                    fprintf(stderr,
+                            "ipcio_stop_close:W cudaStreamSynchronize failed %s\n",
+                            cudaGetErrorString(err));
+                    return -1;
+                }
+            }
 #endif
             if (mark_filled(bytes_) < 0) {
                 fprintf(stderr, "ipcio_stop_close:W error mark_filled\n");
@@ -602,8 +611,16 @@ int64_t IpcIO::write(char* ptr, uint64_t bytes)
                         get_sync_ptr()->w_buf_curr);
 #endif
 #ifdef HAVE_CUDA
-                if (dev_id >= 0)
-                    stream_sync_checked(stream_); // ensure async H→D completed
+                if (dev_id >= 0) {
+                    // Ensure async H→D completed before publishing the data
+                    cudaError_t sync_err = stream_sync_checked(stream_);
+                    if (sync_err != cudaSuccess) {
+                        fprintf(stderr,
+                                "ipcio_write: cudaStreamSynchronize failed %s\n",
+                                cudaGetErrorString(sync_err));
+                        return -1;
+                    }
+                }
 #endif
                 if (mark_filled(bytes_) < 0) {
                     fprintf(stderr, "ipcio_write: error mark_filled\n");
@@ -669,9 +686,12 @@ int64_t IpcIO::write(char* ptr, uint64_t bytes)
                 int err = cudaMemcpyAsync(
                     curbuf_ + bytes_, ptr, space, cudaMemcpyHostToDevice, stream_);
                 if (err != cudaSuccess) {
+                    /* Fail fast: silently dropping a copy would publish a
+                       buffer full of stale/zeroed GPU memory to readers. */
                     fprintf(stderr,
                             "ipcio_write: cudaMemcpyAsync failed %s\n",
                             cudaGetErrorString(static_cast<cudaError_t>(err)));
+                    return -1;
                 }
                 // Sync deferred to mark_filled() / stop_close() for overlap.
             } else
@@ -724,12 +744,17 @@ int64_t IpcIO::read(char* ptr, uint64_t bytes)
 #ifdef _DEBUG
             fprintf(stderr,
                     "ipcio_read buffer:%lu %lu bytes\n",
-                    get_sync_ptr()->r_bufs[0],
+                    get_sync_ptr()->reader[0].r_buf,
                     curbufsz_);
 #endif
             if (!curbuf_) {
-                fprintf(stderr, "ipcio_read: error get_next_read\n");
-                return -1;
+                /* Interrupt is a hard error; end-of-data is a normal short
+                   read of everything buffered before the writer stopped. */
+                if (was_interrupted()) {
+                    fprintf(stderr, "ipcio_read: interrupted\n");
+                    return -1;
+                }
+                break;
             }
             bytes_ = 0;
         }
@@ -754,9 +779,12 @@ int64_t IpcIO::read(char* ptr, uint64_t bytes)
                     int err = cudaMemcpyAsync(
                         ptr, curbuf_ + bytes_, space, cudaMemcpyDeviceToHost, stream_);
                     if (err != cudaSuccess) {
+                        /* Fail fast: the caller would otherwise consume data
+                           that never reached host memory. */
                         fprintf(stderr,
                                 "ipcio_read: cudaMemcpyAsync failed %s\n",
                                 cudaGetErrorString(static_cast<cudaError_t>(err)));
+                        return -1;
                     }
                     // Sync deferred to end of read() for overlap.
                 } else
@@ -792,8 +820,15 @@ int64_t IpcIO::read(char* ptr, uint64_t bytes)
 
 #ifdef HAVE_CUDA
     // Ensure all async D→H copies are complete before caller uses the data
-    if (dev_id >= 0)
-        stream_sync_checked(stream_);
+    if (dev_id >= 0) {
+        cudaError_t sync_err = stream_sync_checked(stream_);
+        if (sync_err != cudaSuccess) {
+            fprintf(stderr,
+                    "ipcio_read: cudaStreamSynchronize failed %s\n",
+                    cudaGetErrorString(sync_err));
+            return -1;
+        }
+    }
 #endif
 
     return static_cast<int64_t>(toread - bytes);
@@ -1072,8 +1107,11 @@ char* IpcIO::open_block_read(uint64_t* curbufsz, uint64_t* block_id)
     curbuf_ = get_next_read(&curbufsz_);
 
     if (!curbuf_) {
-        fprintf(
-            stderr, "ipcio_open_block_read: could not get next block rdwrt=%c\n", rdwrt_);
+        /* A clean EOD stop (ring-level guard) is not an error */
+        if (!eod())
+            fprintf(stderr,
+                    "ipcio_open_block_read: could not get next block rdwrt=%c\n",
+                    rdwrt_);
         return nullptr;
     }
 

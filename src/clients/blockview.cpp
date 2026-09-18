@@ -1,5 +1,6 @@
 #include "clients/blockview.h"
 #include <cstring>
+#include <stdexcept>
 
 namespace jue {
 
@@ -7,45 +8,40 @@ DataBlockView::DataBlockView(const char* key) : DataBlock(key) { connect(); }
 
 DataBlockView::~DataBlockView()
 {
-    if (locked)
-        unlock();
-    if (connected)
-        disconnect();
+    /* Destructors must never propagate exceptions */
+    try {
+        if (locked)
+            unlock();
+        if (connected)
+            disconnect();
+    } catch (const std::exception& e) {
+        fprintf(stderr, "jue::DataBlockView::~DataBlockView(): %s\n", e.what());
+    }
 }
 
 void DataBlockView::lock()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockView::lock() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockView::lock() not connected to data block");
 
-    if (locked) {
-        fprintf(stderr, "jue::DataBlockView::lock() block already locked\n");
-        exit(-1);
-    }
+    if (locked)
+        throw std::runtime_error("jue::DataBlockView::lock() block already locked");
 
     // a viewer opens the data block as an inactive reader ('r')
-    if (data_block->open('r') < 0) {
-        fprintf(stderr,
-                "jue::DataBlockView::lock() could not open data block for viewing\n");
-        exit(-1);
-    }
+    if (data_block->open('r') < 0)
+        throw std::runtime_error(
+            "jue::DataBlockView::lock() could not open data block for viewing");
 
     locked = true;
 }
 
 void DataBlockView::unlock()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockView::unlock() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockView::unlock() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockView::unlock() data block was not locked\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockView::unlock() data block was not locked");
 
     // a viewer does not close the data block
     locked = false;
@@ -53,15 +49,11 @@ void DataBlockView::unlock()
 
 void DataBlockView::close()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockView::close() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockView::close() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockView::close() not locked as viewer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockView::close() not locked as viewer");
 
     // a viewer has no close semantics; there is nothing to finalise
 }
@@ -72,9 +64,14 @@ void DataBlockView::read_header()
 
     char* header_ptr = header_block->get_next_read(&header_size);
     if (!header_ptr) {
-        fprintf(stderr,
-                "jue::DataBlockView::read_header() could not get next header buffer\n");
-        exit(-1);
+        if (header_block->was_interrupted()) {
+            /* Interrupted (e.g. Ctrl-C) while parked waiting for the
+               header: not an error, let the caller exit cleanly. */
+            fprintf(stderr, "jue::DataBlockView::read_header() interrupted\n");
+            return;
+        }
+        throw std::runtime_error(
+            "jue::DataBlockView::read_header() could not get next header buffer");
     }
 
     // a viewer does not mark the header buffer as cleared
@@ -90,15 +87,12 @@ void DataBlockView::read_header()
 
 void* DataBlockView::open_block()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockView::open_block() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockView::open_block() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockView::open_block() not locked as viewer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockView::open_block() not locked as viewer");
 
     curr_buf = (void*)data_block->open_block_read(&curr_buf_bytes, &curr_buf_id);
     return curr_buf;
@@ -106,15 +100,12 @@ void* DataBlockView::open_block()
 
 ssize_t DataBlockView::close_block(uint64_t bytes)
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockView::close_block() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockView::close_block() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockView::close_block() not locked as viewer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockView::close_block() not locked as viewer");
 
     // a viewer does not consume or recycle ring buffer blocks
     curr_buf = 0;
@@ -145,15 +136,12 @@ int DataBlockView::view_eod(uint64_t byte_resolution)
 
 void* DataBlockView::get_curr_buf()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockView::get_curr_buf() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockView::get_curr_buf() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockView::get_curr_buf() not locked as viewer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockView::get_curr_buf() not locked as viewer");
 
     return curr_buf;
 }
@@ -161,10 +149,8 @@ void* DataBlockView::get_curr_buf()
 int64_t DataBlockView::read(void* ptr, uint64_t bytes)
 {
     int64_t bytes_read = data_block->read((char*)ptr, bytes);
-    if (bytes_read < 0) {
-        fprintf(stderr, "jue::DataBlockView::read() ipcio_read error\n");
-        exit(-1);
-    }
+    if (bytes_read < 0)
+        throw std::runtime_error("jue::DataBlockView::read() ipcio_read error");
 
     return bytes_read;
 }

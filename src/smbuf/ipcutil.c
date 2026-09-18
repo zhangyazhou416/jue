@@ -73,3 +73,49 @@ int ipc_semop(int semid, unsigned num, short op, short flag)
     }
     return 0;
 }
+
+/* Look up (never create) the shm segment or semaphore set at `key` and mark
+   it for removal. Returns 1 when an object was removed, 0 when the key held
+   no such object. */
+static int remove_shm_at(key_t key)
+{
+    int id = shmget(key, 0, IPCUTIL_PERM);
+    if (id < 0) {
+        return 0;
+    }
+    if (shmctl(id, IPC_RMID, 0) < 0) {
+        fprintf(stderr, "ipc_cleanup: shmctl(IPC_RMID, shmid=%d): %s\n",
+                id, strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+
+static int remove_sem_at(key_t key)
+{
+    int id = semget(key, 0, IPCUTIL_PERM);
+    if (id < 0) {
+        return 0;
+    }
+    if (semctl(id, 0, IPC_RMID) < 0) {
+        fprintf(stderr, "ipc_cleanup: semctl(IPC_RMID, semid=%d): %s\n",
+                id, strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+
+int ipc_cleanup(key_t key, int max_increments)
+{
+    if (max_increments <= 0) {
+        max_increments = JUE_CLEANUP_DEFAULT_INCREMENTS;
+    }
+
+    int removed = 0;
+    for (int i = 0; i < max_increments; ++i) {
+        key_t k = (key_t) ((uint32_t) key + (uint32_t) i * JUE_KEY_INCREMENT);
+        removed += remove_shm_at(k);
+        removed += remove_sem_at(k);
+    }
+    return removed;
+}

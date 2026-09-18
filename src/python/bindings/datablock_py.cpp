@@ -2,36 +2,43 @@
 #include "clients/blockread.h"
 #include "clients/blockwrite.h"
 #include "clients/blockview.h"
+#include "raw_buffer.h"
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace py = pybind11;
 using namespace jue;
 
-namespace {
-
-/// Helper: create a memoryview from a raw pointer + size using the Python C API.
-/// Returns a 1-D contiguous memoryview with format "B" (unsigned byte).
-///
-/// The memoryview does NOT keep the DataBlock alive — the caller must ensure
-/// the DataBlock outlives the memoryview.  This is always true in the natural
-/// open_block -> fill/consume -> close_block loop.
-inline py::object make_memoryview(char* ptr, uint64_t size, bool writable)
-{
-    if (!ptr)
-        return py::none();
-    int flags = writable ? PyBUF_WRITE : PyBUF_READ;
-    PyObject* mv = PyMemoryView_FromMemory(ptr, static_cast<Py_ssize_t>(size), flags);
-    if (!mv)
-        throw py::error_already_set();
-    return py::reinterpret_steal<py::object>(mv);
-}
-
-} // anonymous namespace
-
 void bind_datablock(py::module_& m)
 {
+    // ====================================================================
+    // StopFlag — interrupt source for blocking calls
+    // ====================================================================
+    py::class_<StopFlag>(m, "StopFlag", R"pbdoc(
+        Async-signal-safe stop flag for interrupting blocking calls.
+
+        Pass to :meth:`IpcBuf.set_interrupt` or
+        :meth:`DataBlock.set_interrupt`, then ``flag.set()`` from a Python
+        signal handler or another thread: any blocking call parked in
+        get_next_write / get_next_read / open_block / read_header aborts
+        within ~200 ms and the ``interrupted`` property reports True.
+    )pbdoc")
+        .def(py::init<>(), "Create a cleared flag.")
+        .def(
+            "set",
+            [](StopFlag& f) { f.flag = 1; },
+            "Raise the flag — unblocks any registered blocking call.")
+        .def(
+            "clear",
+            [](StopFlag& f) { f.flag = 0; },
+            "Clear the flag.")
+        .def_property_readonly(
+            "is_set",
+            [](const StopFlag& f) { return f.flag != 0; },
+            "``True`` while the flag is raised.");
+
     // ====================================================================
     // DataBlock — abstract base (header + data ring buffer pair)
     // ====================================================================
@@ -102,6 +109,28 @@ void bind_datablock(py::module_& m)
                 db.disconnect();
             },
             R"pbdoc(Detach from the header and data blocks.)pbdoc")
+        .def(
+            "set_interrupt",
+            [](DataBlock& db, StopFlag& flag) { db.set_interrupt(&flag.flag); },
+            py::arg("flag"),
+            py::keep_alive<2, 1>(), /* the block pins its StopFlag */
+            R"pbdoc(
+                Register an async-signal-safe stop flag: blocking waits
+                (open_block, read_header) abort within ~200 ms once
+                ``flag.set()`` is called from a signal handler or thread.
+
+                The block keeps the StopFlag alive for its own lifetime.
+            )pbdoc")
+
+        // ---- accessors -------------------------------------------------
+        .def_property_readonly("interrupted",
+                               [](DataBlock& db) { return db.was_interrupted(); },
+                               R"pbdoc(
+                ``True`` when the most recent blocking call returned early
+                because the interrupt flag was raised (as opposed to
+                end-of-data or a hard error). Check after open_block() /
+                read_header() return ``None``.
+            )pbdoc")
         .def("register_cuda",
              [](DataBlock& db) {
                  py::gil_scoped_release release;
@@ -291,13 +320,15 @@ void bind_datablock(py::module_& m)
         // ---- direct block access ---------------------------------------
         .def(
             "open_block",
-            [](DataBlockWrite& db) -> py::object {
+            [](py::object self) -> py::object {
+                auto& db = self.cast<DataBlockWrite&>();
                 void* ptr;
                 {
                     py::gil_scoped_release release;
                     ptr = db.open_block();
                 }
-                return make_memoryview(static_cast<char*>(ptr), db.get_data_bufsz(), true);
+                return make_memoryview(
+                    std::move(self), static_cast<char*>(ptr), db.get_data_bufsz(), true);
             },
             R"pbdoc(
                 Open the next free buffer slot for direct writing.
@@ -339,7 +370,26 @@ void bind_datablock(py::module_& m)
                  py::gil_scoped_release release;
                  db.zero_next_block();
              },
-             R"pbdoc(Zero-fill the next buffer slot and publish it as filled.)pbdoc");
+             R"pbdoc(Zero-fill the next buffer slot and publish it as filled.)pbdoc")
+
+        // ---- context manager: lock() on enter, unlock() on exit --------
+        .def(
+            "__enter__",
+            [](DataBlockWrite& db) -> DataBlockWrite& {
+                db.lock();
+                return db;
+            },
+            R"pbdoc(Acquire the writer lock (context-manager entry).)pbdoc")
+        .def(
+            "__exit__",
+            [](DataBlockWrite& db,
+               const py::object&,
+               const py::object&,
+               const py::object&) -> bool {
+                db.unlock();
+                return false; /* never suppress exceptions */
+            },
+            R"pbdoc(Release the writer lock (context-manager exit).)pbdoc");
 
     // ====================================================================
     // DataBlockRead
@@ -465,13 +515,15 @@ void bind_datablock(py::module_& m)
         // ---- direct block access ---------------------------------------
         .def(
             "open_block",
-            [](DataBlockRead& db) -> py::object {
+            [](py::object self) -> py::object {
+                auto& db = self.cast<DataBlockRead&>();
                 void* ptr;
                 {
                     py::gil_scoped_release release;
                     ptr = db.open_block();
                 }
-                return make_memoryview(static_cast<char*>(ptr), db.get_buf_bytes(), false);
+                return make_memoryview(
+                    std::move(self), static_cast<char*>(ptr), db.get_buf_bytes(), false);
             },
             R"pbdoc(
                 Open the next filled buffer slot for direct reading.
@@ -498,7 +550,26 @@ void bind_datablock(py::module_& m)
             )pbdoc")
         .def_property_readonly("buf_bytes",
                                &DataBlockRead::get_buf_bytes,
-                               "Number of valid bytes in the most recently opened block.");
+                               "Number of valid bytes in the most recently opened block.")
+
+        // ---- context manager: lock() on enter, unlock() on exit --------
+        .def(
+            "__enter__",
+            [](DataBlockRead& db) -> DataBlockRead& {
+                db.lock();
+                return db;
+            },
+            R"pbdoc(Lock for reading and wait for start-of-data (context-manager entry).)pbdoc")
+        .def(
+            "__exit__",
+            [](DataBlockRead& db,
+               const py::object&,
+               const py::object&,
+               const py::object&) -> bool {
+                db.unlock();
+                return false; /* never suppress exceptions */
+            },
+            R"pbdoc(Release the reader lock (context-manager exit).)pbdoc");
 
     // ====================================================================
     // DataBlockView
@@ -627,14 +698,16 @@ void bind_datablock(py::module_& m)
         // ---- direct block access ---------------------------------------
         .def(
             "open_block",
-            [](DataBlockView& db) -> py::object {
+            [](py::object self) -> py::object {
+                auto& db = self.cast<DataBlockView&>();
                 void* ptr;
                 {
                     py::gil_scoped_release release;
                     ptr = db.open_block();
                 }
                 // A viewer does not consume blocks, so expose the whole slot.
-                return make_memoryview(static_cast<char*>(ptr), db.get_data_bufsz(), false);
+                return make_memoryview(
+                    std::move(self), static_cast<char*>(ptr), db.get_data_bufsz(), false);
             },
             R"pbdoc(
                 Open the current buffer slot for direct (non-consuming) viewing.
@@ -659,5 +732,24 @@ void bind_datablock(py::module_& m)
             R"pbdoc(
                 No-op for a viewer (buffer slots are not recycled); provided
                 for interface parity.  Always returns 0.
-            )pbdoc");
+            )pbdoc")
+
+        // ---- context manager: lock() on enter, unlock() on exit --------
+        .def(
+            "__enter__",
+            [](DataBlockView& db) -> DataBlockView& {
+                db.lock();
+                return db;
+            },
+            R"pbdoc(Open the data block in viewer mode (context-manager entry).)pbdoc")
+        .def(
+            "__exit__",
+            [](DataBlockView& db,
+               const py::object&,
+               const py::object&,
+               const py::object&) -> bool {
+                db.unlock();
+                return false; /* never suppress exceptions */
+            },
+            R"pbdoc(Release the viewer role (context-manager exit).)pbdoc");
 }

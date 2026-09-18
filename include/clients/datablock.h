@@ -10,6 +10,17 @@
 
 namespace jue {
 
+/* DataBlock - a header ring (key+1) + data ring (key) pair with a single
+   role on top: DataBlockWrite / DataBlockRead / DataBlockView.
+
+   Contract:
+     - One object per thread; not thread-safe.
+     - Errors throw std::runtime_error. Destructors never throw: they
+       attempt unlock()/disconnect() and swallow+log any failure.
+     - disconnect() is idempotent (no-op if not connected).
+     - Blocking waits are interruptible: set_interrupt() + the interrupt
+       flag make open_block()/read_header() fail with was_interrupted()
+       true — distinguishable from EOD or error. */
 class DataBlock
 {
 public:
@@ -69,6 +80,16 @@ public:
             data_block->set_interrupt(flag);
         if (header_block)
             header_block->set_interrupt(flag);
+    }
+
+    /*! True when the most recent blocking call returned early because the
+        registered interrupt flag was raised — as opposed to end-of-data
+        or a hard error. Check after open_block() / read_header() return
+        nullptr. */
+    bool was_interrupted() const
+    {
+        return (data_block && data_block->was_interrupted()) ||
+               (header_block && header_block->was_interrupted());
     }
 
 protected:

@@ -1,5 +1,6 @@
 #include "clients/blockwrite.h"
 #include <cstring>
+#include <stdexcept>
 
 #ifdef HAVE_CUDA
 #include <cuda_runtime.h>
@@ -29,10 +30,15 @@ DataBlockWrite::~DataBlockWrite()
         dev_ptr = NULL;
     }
 
-    if (locked)
-        unlock();
-    if (connected)
-        disconnect();
+    /* Destructors must never propagate exceptions */
+    try {
+        if (locked)
+            unlock();
+        if (connected)
+            disconnect();
+    } catch (const std::exception& e) {
+        fprintf(stderr, "jue::DataBlockWrite::~DataBlockWrite(): %s\n", e.what());
+    }
 }
 
 void DataBlockWrite::set_device(int id)
@@ -51,129 +57,98 @@ void DataBlockWrite::set_device(int id)
                 "jue::DataBlockWrite::set_device() could not allocate bytes for "
                 "dev_ptr\n");
 #else
-    fprintf(stderr,
-            "jue::DataBlockWrite::set_device() not CUDA support compiled, cannot "
-            "set_device\n");
-    exit(-1);
+    (void) id;
+    throw std::runtime_error(
+        "jue::DataBlockWrite::set_device() not built with CUDA support");
 #endif
 }
 
 void DataBlockWrite::open()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockWrite::open() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockWrite::open() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::open() data block not locked for writing\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::open() data block not locked for writing");
 
-    if (data_block->open('W') < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::open() could not open data block for writing\n");
-        exit(-1);
-    }
+    if (data_block->open('W') < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::open() could not open data block for writing");
 }
 
 void DataBlockWrite::lock()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockWrite::lock() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockWrite::lock() not connected to data block");
 
-    if (locked) {
-        fprintf(stderr, "jue::DataBlockWrite::lock() data block already locked\n");
-        exit(-1);
-    }
+    if (locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::lock() data block already locked");
 
-    if (header_block->lock_write() < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::lock() could not lock header block for writing\n");
-        exit(-1);
-    }
+    if (header_block->lock_write() < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::lock() could not lock header block for writing");
 
     locked = true;
 }
 
 void DataBlockWrite::page()
 {
-    if (data_block->page_buffers() < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::page() could not page in data block buffers\n");
-        exit(-1);
-    }
+    if (data_block->page_buffers() < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::page() could not page in data block buffers");
 }
 
 void DataBlockWrite::close()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockWrite::close() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockWrite::close() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::close() not locked for writing on data block\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::close() not locked for writing on data block");
 
     if (data_block->is_open()) {
-        if (data_block->close() < 0) {
-            fprintf(stderr, "jue::DataBlockWrite::close() could not close data block\n");
-            exit(-1);
-        }
+        if (data_block->close() < 0)
+            throw std::runtime_error(
+                "jue::DataBlockWrite::close() could not close data block");
     }
 }
 
 void DataBlockWrite::unlock()
 {
-    if (!connected) {
-        fprintf(stderr, "jue::DataBlockWrite::unlock() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error("jue::DataBlockWrite::unlock() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::unlock() not locked for writing on data block\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::unlock() not locked for writing on data block");
 
     // if we are unlocking, we must close first
     close();
 
-    if (header_block->unlock_write() < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::unlock() could not unlock header block from "
-                "writing\n");
-        exit(-1);
-    }
+    if (header_block->unlock_write() < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::unlock() could not unlock header block from "
+            "writing");
 
     locked = false;
 }
 
 void DataBlockWrite::write_header(const char* header)
 {
-    if (!connected) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::write_header() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::write_header() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::write_header() not locked as writer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockWrite::write_header() not locked as writer");
 
     char* header_buf = header_block->get_next_write();
-    if (!header_buf) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::write_header() could not get next header buffer\n");
-        exit(-1);
-    }
+    if (!header_buf)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::write_header() could not get next header buffer");
 
     size_t to_copy = strlen(header);
     if (to_copy > header_bufsz - 1)
@@ -182,57 +157,42 @@ void DataBlockWrite::write_header(const char* header)
     memcpy(header_buf, header, to_copy);
     header_buf[to_copy] = '\0';
 
-    if (header_block->mark_filled(header_bufsz) < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::write_header() could not mark header buffer "
-                "filled\n");
-        exit(-1);
-    }
+    if (header_block->mark_filled(header_bufsz) < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::write_header() could not mark header buffer "
+            "filled");
 }
 
 ssize_t DataBlockWrite::write_data(void* ptr, size_t bytes)
 {
-    if (!connected) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::write_data() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::write_data() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::write_data() not locked as writer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockWrite::write_data() not locked as writer");
 
     ssize_t bytes_written = data_block->write((char*)ptr, bytes);
-    if (bytes_written < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::write_data() could not write %zd bytes to data "
-                "block\n",
-                bytes_written);
-        exit(-1);
-    }
+    if (bytes_written < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::write_data() could not write to data block");
 
     return bytes_written;
 }
 
 void* DataBlockWrite::open_block()
 {
-    if (!connected) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::open_block() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::open_block() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::open_block() not locked as writer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error("jue::DataBlockWrite::open_block() not locked as writer");
 
     uint64_t curr_buf_id_local = 0;
     curr_buf = (void*)data_block->open_block_write(&curr_buf_id_local);
     if (!curr_buf) {
-        const volatile int* intr = data_block->get_interrupt();
-        if (!(intr && *intr))
+        if (!data_block->was_interrupted())
             fprintf(
                 stderr,
                 "jue::DataBlockWrite::open_block() failed to open block for writing\n");
@@ -251,16 +211,13 @@ void* DataBlockWrite::open_block()
 
 ssize_t DataBlockWrite::close_block(uint64_t bytes)
 {
-    if (!connected) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::close_block() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::close_block() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::close_block() not locked as writer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::close_block() not locked as writer");
 
     if (!opened_blocks.empty())
         opened_blocks.pop();
@@ -276,38 +233,30 @@ ssize_t DataBlockWrite::close_block(uint64_t bytes)
 
 ssize_t DataBlockWrite::update_block(uint64_t bytes)
 {
-    if (!connected) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::update_block() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::update_block() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::update_block() not locked as writer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::update_block() not locked as writer");
 
     return data_block->update_block_write(bytes);
 }
 
 void DataBlockWrite::zero_next_block()
 {
-    if (!connected) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::zero_next_block() not connected to data block\n");
-        exit(-1);
-    }
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::zero_next_block() not connected to data block");
 
-    if (!locked) {
-        fprintf(stderr, "jue::DataBlockWrite::zero_next_block() not locked as writer\n");
-        exit(-1);
-    }
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::zero_next_block() not locked as writer");
 
-    if (data_block->zero_next_block() < 0) {
-        fprintf(stderr,
-                "jue::DataBlockWrite::zero_next_block() could not zero next block\n");
-        exit(-1);
-    }
+    if (data_block->zero_next_block() < 0)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::zero_next_block() could not zero next block");
 }
 
 } // namespace jue

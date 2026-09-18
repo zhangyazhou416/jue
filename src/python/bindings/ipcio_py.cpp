@@ -1,25 +1,9 @@
 #include "pybind11/pybind11.h"
+#include "raw_buffer.h"
 #include "smbuf/ipcio.hpp"
 
 namespace py = pybind11;
 using namespace jue;
-
-namespace {
-
-/// Helper: create a memoryview from a raw pointer + size using the Python C API.
-/// Returns a 1-D contiguous memoryview with format "B" (unsigned byte).
-inline py::object make_memoryview(char* ptr, uint64_t size, bool writable)
-{
-    if (!ptr)
-        return py::none();
-    int flags = writable ? PyBUF_WRITE : PyBUF_READ;
-    PyObject* mv = PyMemoryView_FromMemory(ptr, static_cast<Py_ssize_t>(size), flags);
-    if (!mv)
-        throw py::error_already_set();
-    return py::reinterpret_steal<py::object>(mv);
-}
-
-} // anonymous namespace
 
 void bind_ipcio(py::module_& m)
 {
@@ -57,6 +41,12 @@ void bind_ipcio(py::module_& m)
             Like :class:`IpcBuf`, this class is **move-only** — it cannot be
             copied because System V shared memory and semaphore resources are
             unique.
+
+            Blocking calls raise ``RuntimeError`` on failure instead of
+            returning -1.  The class supports :keyword:`with` as a context
+            manager: open with ``io.open('w')`` (or ``'r'``) first, then
+            ``with io:`` — entering activates the stream (begin_writing /
+            begin_reading) and leaving finalises and closes it.
     )pbdoc")
         // ---- construction --------------------------------------------
         .def(py::init<>(),
@@ -286,12 +276,15 @@ void bind_ipcio(py::module_& m)
         // ---- Block I/O (direct buffer access) ----------------------------
         .def(
             "open_block_read",
-            [](IpcIO& io) -> py::object {
+            [](py::object self) -> py::object {
+                auto& io = self.cast<IpcIO&>();
                 uint64_t curbufsz = 0, block_id = 0;
-                char* ptr = io.open_block_read(&curbufsz, &block_id);
-                if (!ptr)
-                    return py::none();
-                py::object mv = make_memoryview(ptr, curbufsz, false);
+                char* ptr;
+                {
+                    py::gil_scoped_release release;
+                    ptr = io.open_block_read(&curbufsz, &block_id);
+                }
+                py::object mv = make_memoryview(std::move(self), ptr, curbufsz, false);
                 py::tuple result(3);
                 result[0] = mv;
                 result[1] = curbufsz;
@@ -319,12 +312,15 @@ void bind_ipcio(py::module_& m)
              )pbdoc")
         .def(
             "open_block_write",
-            [](IpcIO& io) -> py::object {
+            [](py::object self) -> py::object {
+                auto& io = self.cast<IpcIO&>();
                 uint64_t block_id = 0;
-                char* ptr = io.open_block_write(&block_id);
-                if (!ptr)
-                    return py::none();
-                py::object mv = make_memoryview(ptr, io.get_bufsz(), true);
+                char* ptr;
+                {
+                    py::gil_scoped_release release;
+                    ptr = io.open_block_write(&block_id);
+                }
+                py::object mv = make_memoryview(std::move(self), ptr, io.get_bufsz(), true);
                 py::tuple result(2);
                 result[0] = mv;
                 result[1] = block_id;
@@ -377,6 +373,54 @@ void bind_ipcio(py::module_& m)
              )pbdoc")
 
         // ---- Accessors ---------------------------------------------------
+        // Context manager: dispatches on the current open mode, so both
+        //     io.open('w')
+        //     with io:
+        //         io.write(...)
+        // and the mirrored reader form work. Entering with mode '\0' is an
+        // error — the caller must say which role it wants first.
+        .def(
+            "__enter__",
+            [](IpcIO& io) -> IpcIO& {
+                switch (io.read_write_mode()) {
+                case 'r':
+                    if (io.begin_reading() < 0)
+                        throw py::value_error("could not begin reading");
+                    break;
+                case 'w':
+                    if (io.begin_writing() < 0)
+                        throw py::value_error("could not begin writing");
+                    break;
+                case 'R':
+                case 'W':
+                    break; /* already active */
+                default:
+                    throw py::value_error(
+                        "call open('w')/open('r') (or create/connect) before "
+                        "entering an IpcIO context");
+                }
+                return io;
+            })
+        .def(
+            "__exit__",
+            [](IpcIO& io, const py::object&, const py::object&, const py::object&)
+                -> bool {
+                switch (io.read_write_mode()) {
+                case 'W': {
+                    py::gil_scoped_release release;
+                    io.end_writing();
+                    break;
+                }
+                case 'R': {
+                    py::gil_scoped_release release;
+                    io.end_reading();
+                    break;
+                }
+                default:
+                    break;
+                }
+                return false; /* never suppress exceptions */
+            })
         .def_property_readonly("read_write_mode",
                                &IpcIO::read_write_mode,
                                R"pbdoc(

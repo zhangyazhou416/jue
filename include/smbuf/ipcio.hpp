@@ -10,6 +10,15 @@
    Inherits publicly from IpcBuf, preserving the "first member" layout
    for compatibility with code that casts between the two types.
 
+   Concurrency / failure contract:
+     - One object per thread. IpcIO is NOT thread-safe; blocking waits are
+       interruptible via IpcBuf::set_interrupt() (see ipcbuf.hpp).
+     - CUDA transfers fail fast: a failed cudaMemcpyAsync (or its stream
+       sync) makes write()/read() return -1 immediately rather than
+       silently dropping data.
+     - After a failed or interrupted call, check was_interrupted() to
+       distinguish an interrupt from a genuine error/EOD.
+
    ************************************************************************ */
 
 #include "smbuf/ipcbuf.hpp"

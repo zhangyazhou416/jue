@@ -103,20 +103,28 @@ void jue::DataBlock::connect(int timeout)
 
 void jue::DataBlock::disconnect()
 {
+    /* Called from destructors after unlock(): a disconnect of an already
+       disconnected block is a no-op, and a failing sub-block disconnect is
+       reported but does not abort teardown (nor throw — the remaining
+       resources are released regardless). */
     if (!connected) {
-        fprintf(stderr, "jue::DataBlock::disconnect not connected to data block\n");
-        exit(-1);
+        return;
     }
+
+    bool failed = false;
+
     if (data_block->disconnect() < 0) {
         fprintf(stderr, "jue::DataBlock::disconnect failed to disconnect from data block\n");
-        exit(-1);
+        failed = true;
     }
     if (header_block->disconnect() < 0) {
         fprintf(stderr,
                 "jue::DataBlock::disconnect failed to disconnect from header block\n");
-        exit(-1);
+        failed = true;
     }
 
+    /* Reset local state and release resources even when a sub-block failed
+       to disconnect: the next connect() re-initialises everything. */
     connected = false;
     locked = false;
     block_open = false;
@@ -132,6 +140,10 @@ void jue::DataBlock::disconnect()
     if (header)
         free(header);
     header = 0;
+
+    if (failed) {
+        throw std::runtime_error("jue::DataBlock::disconnect failed");
+    }
 }
 
 void jue::DataBlock::register_cuda()

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.17)
 
-project(jue, LANGUAGES C CXX)
+project(jue LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 

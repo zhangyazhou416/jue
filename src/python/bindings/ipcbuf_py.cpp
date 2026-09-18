@@ -1,29 +1,9 @@
 #include "pybind11/pybind11.h"
+#include "raw_buffer.h"
 #include "smbuf/ipcbuf.hpp"
 
 namespace py = pybind11;
 using namespace jue;
-
-namespace {
-
-/// Helper: create a memoryview from a raw pointer + size using the Python C API.
-/// Returns a 1-D contiguous memoryview with format "B" (unsigned byte).
-///
-/// The memoryview does NOT keep the IpcBuf alive — the caller must ensure
-/// the IpcBuf outlives the memoryview.  This is always true in the natural
-/// write→mark_filled→write loop.
-inline py::object make_memoryview(char* ptr, uint64_t size, bool writable)
-{
-    if (!ptr)
-        return py::none();
-    int flags = writable ? PyBUF_WRITE : PyBUF_READ;
-    PyObject* mv = PyMemoryView_FromMemory(ptr, static_cast<Py_ssize_t>(size), flags);
-    if (!mv)
-        throw py::error_already_set();
-    return py::reinterpret_steal<py::object>(mv);
-}
-
-} // anonymous namespace
 
 void bind_ipcbuf(py::module_& m)
 {
@@ -165,12 +145,18 @@ void bind_ipcbuf(py::module_& m)
              )pbdoc")
 
         // ---- writer operations ----------------------------------------
-        .def("lock_write",
-             &IpcBuf::lock_write,
-             R"pbdoc(
+        .def(
+            "lock_write",
+            [](IpcBuf& b) {
+                py::gil_scoped_release release;
+                if (b.lock_write() < 0)
+                    throw py::value_error("could not lock as writer");
+            },
+            R"pbdoc(
                  Lock this process as the exclusive data writer.
 
-                 Blocks until the writer semaphore is available.
+                 Blocks until the writer semaphore is available. Raises
+                 ``ValueError`` on error. The GIL is released while waiting.
              )pbdoc")
         .def("unlock_write",
              &IpcBuf::unlock_write,
@@ -194,7 +180,8 @@ void bind_ipcbuf(py::module_& m)
              &IpcBuf::enable_eod,
              R"pbdoc(Raise the end-of-data flag on the current transfer.)pbdoc")
 
-        // get_next_write — returns writable memoryview, GIL released during wait
+        // get_next_write — writable memoryview that keeps the block alive;
+        // GIL released during the blocking wait.
         .def(
             "get_next_write",
             [](py::object self) -> py::object {
@@ -204,7 +191,7 @@ void bind_ipcbuf(py::module_& m)
                     py::gil_scoped_release release;
                     ptr = buf.get_next_write();
                 }
-                return make_memoryview(ptr, buf.get_bufsz(), true);
+                return make_memoryview(std::move(self), ptr, buf.get_bufsz(), true);
             },
             R"pbdoc(
                  Get the next empty buffer for writing.
@@ -220,8 +207,16 @@ void bind_ipcbuf(py::module_& m)
              )pbdoc")
         .def(
             "zero_next_write",
-            &IpcBuf::zero_next_write,
-            R"pbdoc(Zero-fill the next write buffer in place. Blocks until readers clear it.)pbdoc")
+            [](IpcBuf& b) {
+                py::gil_scoped_release release;
+                if (b.zero_next_write() < 0)
+                    throw py::value_error("could not zero next write buffer");
+            },
+            R"pbdoc(
+                 Zero-fill the next write buffer in place. Blocks until
+                 readers clear it. Raises ``ValueError`` on error or after an
+                 interrupt (check the :attr:`interrupted` property).
+            )pbdoc")
         .def("mark_filled",
              &IpcBuf::mark_filled,
              py::arg("nbytes"),
@@ -238,19 +233,27 @@ void bind_ipcbuf(py::module_& m)
              )pbdoc")
 
         // ---- reader operations ----------------------------------------
-        .def("lock_read",
-             &IpcBuf::lock_read,
-             R"pbdoc(
+        .def(
+            "lock_read",
+            [](IpcBuf& b) {
+                py::gil_scoped_release release;
+                if (b.lock_read() < 0)
+                    throw py::value_error("could not lock as reader");
+            },
+            R"pbdoc(
                  Lock this process as a data reader.
 
                  Blocks until a reader slot is available.  Automatically
                  assigns the oldest available reader index (see :attr:`iread`).
+                 Raises ``ValueError`` on error. The GIL is released while
+                 waiting.
              )pbdoc")
         .def("unlock_read",
              &IpcBuf::unlock_read,
              R"pbdoc(Release the reader lock, returning to VIEWER state.)pbdoc")
 
-        // get_next_read — returns read-only memoryview, GIL released during wait
+        // get_next_read — read-only memoryview that keeps the block alive;
+        // GIL released during the blocking wait.
         .def(
             "get_next_read",
             [](py::object self) -> py::object {
@@ -261,7 +264,7 @@ void bind_ipcbuf(py::module_& m)
                     py::gil_scoped_release release;
                     ptr = buf.get_next_read(&bytes);
                 }
-                return make_memoryview(ptr, bytes, false);
+                return make_memoryview(std::move(self), ptr, bytes, false);
             },
             R"pbdoc(
                  Get the next full buffer to read.
@@ -286,7 +289,7 @@ void bind_ipcbuf(py::module_& m)
                     py::gil_scoped_release release;
                     ptr = buf.get_next_readable(&bytes, nullptr);
                 }
-                return make_memoryview(ptr, bytes, false);
+                return make_memoryview(std::move(self), ptr, bytes, false);
             },
             R"pbdoc(
                  Peek at the next readable buffer **without** consuming it.
@@ -332,6 +335,31 @@ void bind_ipcbuf(py::module_& m)
             "sod", &IpcBuf::sod, "``True`` after start-of-data has been acknowledged.")
         .def_property_readonly(
             "eod", &IpcBuf::eod, "``True`` when end-of-data has been reached.")
+        .def_property_readonly(
+            "interrupted",
+            &IpcBuf::was_interrupted,
+            R"pbdoc(
+                ``True`` when the most recent blocking call (get_next_write,
+                get_next_read, get_next_readable, zero_next_write) returned
+                early because the interrupt flag registered via
+                :meth:`set_interrupt` was raised — as opposed to reaching
+                end-of-data or a hard error.
+            )pbdoc")
+        .def(
+            "set_interrupt",
+            [](IpcBuf& b, StopFlag& f) { b.set_interrupt(&f.flag); },
+            py::arg("flag"),
+            py::keep_alive<2, 1>(), /* the buffer pins its StopFlag */
+            R"pbdoc(
+                Register an async-signal-safe stop flag: blocking waits
+                (get_next_write, get_next_read, get_next_readable,
+                zero_next_write) abort within ~200 ms once ``flag.set()`` is
+                called from a signal handler or another thread.
+
+                Args:
+                    flag: A :class:`jue.StopFlag` instance. The buffer keeps
+                          it alive for its own lifetime.
+            )pbdoc")
 
         // ---- ring buffer properties (read-only) ------------------------
         .def_property_readonly(
