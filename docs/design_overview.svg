@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 524" font-family="Source Han Sans SC, Noto Sans CJK SC, WenQuanYi Micro Hei, sans-serif">
+<rect width="980" height="524" fill="#ffffff"/>
+<marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#cf222e"/></marker>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0969da"/></marker>
+<marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8250df"/></marker>
+<rect x="300" y="24" width="656" height="480" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="628" y="50" font-size="14.5" fill="#24292f" text-anchor="middle" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">DataBlock 环对(key,key+1)— System V 共享内存,零拷贝</text>
+<text x="344" y="84" font-size="13" fill="#6b3fbf" text-anchor="start" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">头环 (key+1)</text>
+<rect x="470" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="507" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="544" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="581" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="618" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="655" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="692" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<rect x="729" y="64" width="30" height="30" rx="4" fill="#e6dcfa" stroke="#8250df" stroke-width="1.2"/>
+<text x="774" y="84" font-size="12" fill="#6b3fbf" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">×8 段固定 ASCII 头</text>
+<path d="M804.0,157.1 A88,88 0 0 1 859.3,180.0 L839.1,202.2 A58,58 0 0 0 802.6,187.1 Z" fill="#eaeef2" stroke="#c7cdd4" stroke-width="1.4"/>
+<path d="M865.0,185.7 A88,88 0 0 1 887.9,241.0 L857.9,242.4 A58,58 0 0 0 842.8,205.9 Z" fill="#a5d8ff" stroke="#3b82c4" stroke-width="1.4"/>
+<path d="M887.9,249.0 A88,88 0 0 1 865.0,304.3 L842.8,284.1 A58,58 0 0 0 857.9,247.6 Z" fill="#a5d8ff" stroke="#3b82c4" stroke-width="1.4"/>
+<path d="M859.3,310.0 A88,88 0 0 1 804.0,332.9 L802.6,302.9 A58,58 0 0 0 839.1,287.8 Z" fill="#a5d8ff" stroke="#3b82c4" stroke-width="1.4"/>
+<path d="M796.0,332.9 A88,88 0 0 1 740.7,310.0 L760.9,287.8 A58,58 0 0 0 797.4,302.9 Z" fill="#ffd39f" stroke="#d1741a" stroke-width="1.4"/>
+<path d="M735.0,304.3 A88,88 0 0 1 712.1,249.0 L742.1,247.6 A58,58 0 0 0 757.2,284.1 Z" fill="#d9dee3" stroke="#a8b1ba" stroke-width="1.4"/>
+<path d="M712.1,241.0 A88,88 0 0 1 735.0,185.7 L757.2,205.9 A58,58 0 0 0 742.1,242.4 Z" fill="#d9dee3" stroke="#a8b1ba" stroke-width="1.4"/>
+<path d="M740.7,180.0 A88,88 0 0 1 796.0,157.1 L797.4,187.1 A58,58 0 0 0 760.9,202.2 Z" fill="#d9dee3" stroke="#a8b1ba" stroke-width="1.4"/>
+<text x="800" y="237" font-size="14" fill="#24292f" text-anchor="middle" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">数据环 (key)</text>
+<text x="800" y="257" font-size="11.5" fill="#57606a" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">N 个缓冲段 (-n)</text>
+<text x="800" y="275" font-size="11.5" fill="#57606a" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">每段一个 shm 段</text>
+<path d="M760.6,340.2 L765.6,328.1" stroke="#cf222e" stroke-width="3" marker-end="url(#aw)"/>
+<text x="782" y="368" font-size="11.5" fill="#cf222e" text-anchor="start" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">w_buf_curr</text>
+<circle cx="890.5" cy="282.5" r="5.5" fill="#0969da" stroke="#ffffff" stroke-width="1.6"/>
+<text x="904" y="290" font-size="11.5" fill="#0969da" text-anchor="start" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">r_buf ×N</text>
+<rect x="344" y="150" width="296" height="152" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.3"/>
+<text x="492.0" y="176" font-size="14" fill="#24292f" text-anchor="middle" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">ipcsync_t 控制段</text>
+<text x="492.0" y="194" font-size="11" fill="#57606a" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">(key + 0x00000 同步段)</text>
+<text x="362" y="214" font-size="12.5" fill="#24292f" text-anchor="start" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">reader[i].full / .clear</text>
+<text x="362" y="234" font-size="12.5" fill="#57606a" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">原子票据,每 reader 一条 cache line</text>
+<text x="362" y="254" font-size="12.5" fill="#24292f" text-anchor="start" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">w_buf_curr / w_state / eod[]</text>
+<text x="362" y="274" font-size="12.5" fill="#57606a" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">w_notify:写者推进 → futex 唤醒</text>
+<text x="362" y="294" font-size="12.5" fill="#57606a" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">semkey[]:SOD/EOD ack、存活检测</text>
+<rect x="24" y="48" width="204" height="72" rx="10" fill="#ffffff" stroke="#cf222e" stroke-width="1.6"/>
+<rect x="24" y="48" width="6" height="72" rx="3" fill="#cf222e"/>
+<text x="126" y="79" font-size="14.5" fill="#cf222e" text-anchor="middle" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">写者 writer</text>
+<text x="126" y="101" font-size="11.5" fill="#57606a" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">DataBlockWrite · 单写</text>
+<rect x="24" y="216" width="204" height="72" rx="10" fill="#ffffff" stroke="#0969da" stroke-width="1.6"/>
+<rect x="24" y="216" width="6" height="72" rx="3" fill="#0969da"/>
+<text x="126" y="247" font-size="14.5" fill="#0969da" text-anchor="middle" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">读者 reader ×N</text>
+<text x="126" y="269" font-size="11.5" fill="#57606a" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">DataBlockRead · 消耗并归还</text>
+<rect x="24" y="384" width="204" height="72" rx="10" fill="#ffffff" stroke="#8250df" stroke-width="1.6"/>
+<rect x="24" y="384" width="6" height="72" rx="3" fill="#8250df"/>
+<text x="126" y="415" font-size="14.5" fill="#8250df" text-anchor="middle" font-weight="bold" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">观测者 viewer</text>
+<text x="126" y="437" font-size="11.5" fill="#57606a" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">DataBlockView · 只看不消耗</text>
+<path d="M228,68 C270,68 300,74 336,78" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#aw)"/>
+<text x="280" y="56" font-size="11.5" fill="#cf222e" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">write_header</text>
+<path d="M228,96 C460,96 640,108 710,222" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#aw)"/>
+<text x="430" y="136" font-size="11.5" fill="#cf222e" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">open_block / close_block 写入</text>
+<path d="M724,300 C600,345 400,330 236,272" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#ab)"/>
+<text x="470" y="352" font-size="11.5" fill="#0969da" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">full 票据 → 数据就绪</text>
+<path d="M232,244 L338,244" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#ab)"/>
+<text x="285" y="232" font-size="11.5" fill="#0969da" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">clear 票据</text>
+<path d="M812,326 C620,468 330,448 184,384" fill="none" stroke="#8250df" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#ap)"/>
+<text x="470" y="452" font-size="11.5" fill="#8250df" text-anchor="middle" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">viewbuf 只读(= 各 reader 最小 r_buf)· w_notify futex 唤醒</text>
+<rect x="325" y="472" width="10" height="10" rx="2" fill="#0969da"/>
+<text x="341" y="481" font-size="11.5" fill="#57606a" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">数据通路:共享内存直读,零拷贝</text>
+<rect x="560" y="472" width="10" height="10" rx="2" fill="#cf222e"/>
+<text x="576" y="481" font-size="11.5" fill="#57606a" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">热路径:原子票据 + futex(无信号量)</text>
+<rect x="780" y="472" width="10" height="10" rx="2" fill="#8250df"/>
+<text x="796" y="481" font-size="11.5" fill="#57606a" text-anchor="start" font-weight="normal" stroke="#ffffff" stroke-width="3.5" paint-order="stroke">生命周期:SysV 信号量</text>
+</svg>

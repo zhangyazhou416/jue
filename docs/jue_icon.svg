@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<defs>
+<linearGradient id="jadeA" x1="0" y1="0" x2="1" y2="1">
+  <stop offset="0" stop-color="#86eec0"/><stop offset="1" stop-color="#2f9d74"/>
+</linearGradient>
+<linearGradient id="jadeB" x1="0" y1="0" x2="1" y2="1">
+  <stop offset="0" stop-color="#5cd6a4"/><stop offset="1" stop-color="#1f7a58"/>
+</linearGradient>
+<linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#cffbe2"/><stop offset="1" stop-color="#84ecb8"/>
+</linearGradient>
+</defs>
+<circle cx="158" cy="138" r="48" fill="none" stroke="url(#jadeB)" stroke-width="22"/>
+<line x1="193.00" y1="138.00" x2="219.00" y2="138.00" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="182.75" y1="162.75" x2="201.13" y2="181.13" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="158.00" y1="173.00" x2="158.00" y2="199.00" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="133.25" y1="162.75" x2="114.87" y2="181.13" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="123.00" y1="138.00" x2="97.00" y2="138.00" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="133.25" y1="113.25" x2="114.87" y2="94.87" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="158.00" y1="103.00" x2="158.00" y2="77.00" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="182.75" y1="113.25" x2="201.13" y2="94.87" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<path d="M175.98,93.50 A48,48 0 0 1 199.57,114.00" fill="none" stroke="url(#shine)" stroke-width="10" stroke-linecap="round"/>
+<path d="M182.55,87.67 A56,56 0 0 1 211.83,122.56" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="3" stroke-linecap="round"/>
+<circle cx="98" cy="118" r="48" fill="none" stroke="url(#jadeA)" stroke-width="22"/>
+<line x1="130.34" y1="131.39" x2="154.36" y2="141.34" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="111.39" y1="150.34" x2="121.34" y2="174.36" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="84.61" y1="150.34" x2="74.66" y2="174.36" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="65.66" y1="131.39" x2="41.64" y2="141.34" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="65.66" y1="104.61" x2="41.64" y2="94.66" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="84.61" y1="85.66" x2="74.66" y2="61.64" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="111.39" y1="85.66" x2="121.34" y2="61.64" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<line x1="130.34" y1="104.61" x2="154.36" y2="94.66" stroke="#0e2c21" stroke-width="4" stroke-linecap="round"/>
+<path d="M53.50,135.98 A48,48 0 0 1 51.86,104.77" fill="none" stroke="url(#shine)" stroke-width="10" stroke-linecap="round"/>
+<path d="M122.55,67.67 A56,56 0 0 1 151.83,102.56" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="3" stroke-linecap="round"/>
+</svg>

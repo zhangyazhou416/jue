@@ -114,6 +114,24 @@ void DataBlockWrite::close()
             throw std::runtime_error(
                 "jue::DataBlockWrite::close() could not close data block");
     }
+
+    /* End the header stream as well. The data ring's EOD cannot wake a
+       reader that is parked in read_header: that park sits on the header
+       ring's full counter, and once the one header buffer has been
+       consumed nothing ever increments it again — a reader connecting
+       mid-stream (before its first header) stayed parked forever even
+       though the writer had finished cleanly. mark_filled(0) takes the
+       end-of-xfer path, which issues exactly that wake ticket (full++)
+       to every reader and completes the header transfer, so the late
+       reader wakes, reads the header, and sees the stream end. */
+    if (header_block->is_writing()) {
+        if (header_block->enable_eod() < 0)
+            throw std::runtime_error(
+                "jue::DataBlockWrite::close() could not raise header end-of-data");
+        if (header_block->mark_filled(0) < 0)
+            throw std::runtime_error(
+                "jue::DataBlockWrite::close() could not mark header end-of-data");
+    }
 }
 
 void DataBlockWrite::unlock()

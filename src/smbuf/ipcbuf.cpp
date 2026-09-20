@@ -110,6 +110,19 @@ static inline int futex_wake(int* addr)
    can abort them even when no data ever flows. */
 static inline bool interrupt_raised(const volatile int* flag) { return flag && *flag; }
 
+/* True when the ring's connect semaphore set is gone: the IPC objects
+   were removed (destroy / dada_cleanup) while this process was parked.
+   Waiting code uses this to fail instead of spinning forever on a
+   segment nobody can wake it from.  EIDRM: set removed; EINVAL: stale
+   identifier after the key was re-created. */
+static bool ring_gone(int semid_connect)
+{
+    if (semid_connect < 0)
+        return false;
+    int rc = semctl(semid_connect, 0, GETVAL);
+    return rc < 0 && (errno == EINVAL || errno == EIDRM);
+}
+
 /* Decrement an atomic counter, blocking until counter > 0.
    Replaces semop(sem, -1, 0) — the kernel-blocking decrement.
    Uses GCC __atomic_* builtins (header-free, C/C++ compatible).
@@ -121,7 +134,8 @@ static inline bool interrupt_raised(const volatile int* flag) { return flag && *
    the condition, which would run the CAS with a stale old_val of 0 and
    an uninitialized new_val, "succeed", and corrupt the counter. */
 static inline int atomic_blocking_decrement(int* counter,
-                                            const volatile int* interrupt = nullptr)
+                                            const volatile int* interrupt = nullptr,
+                                            int probe_semid = -1)
 {
     const int spin_limit = get_optimal_spin_limit();
     int spins = 0;
@@ -146,11 +160,15 @@ static inline int atomic_blocking_decrement(int* counter,
 #ifdef __linux__
             /* Sleep until the value changes or the increment side wakes
                us. EAGAIN (value moved), 0 (woken) or EINTR all simply
-               fall through and re-examine the counter. */
-            futex_wait(counter, old_val, interrupt ? 200 : 0);
+               fall through and re-examine the counter.  With a probe
+               semaphore the slice is bounded so a destroyed ring can be
+               noticed instead of sleeping forever. */
+            futex_wait(counter, old_val, (interrupt || probe_semid >= 0) ? 200 : 0);
 #else
             sched_yield();
 #endif
+            if (ring_gone(probe_semid))
+                return -1; /* ring destroyed underneath us */
         }
     }
 }
@@ -179,10 +197,17 @@ static bool reader_connected(int semid)
 
 /* Take one "buffer cleared" ticket from reader `semid', abandoning the
    wait if that reader disconnects (or crashes) while we are parked, or
-   if the interrupt flag is raised. Returns true when the ticket was
-   taken. */
+   if the interrupt flag is raised. `r_state' (when given) lets us bail
+   out on a reader that is attached but cannot clear this transfer at
+   all: a pre-SOD reader (state READER) only joins at the next transfer
+   boundary, and an RSTOP reader has already finished — neither will
+   ever post a ticket for the slots we are holding. Returns true when
+   the ticket was taken. */
 static bool
-take_clear_ticket(int* clear_count, int semid, const volatile int* interrupt = nullptr)
+take_clear_ticket(int* clear_count,
+                  int semid,
+                  const volatile int* interrupt = nullptr,
+                  const volatile int* r_state = nullptr)
 {
     const int spin_limit = get_optimal_spin_limit();
     int spins = 0;
@@ -207,6 +232,9 @@ take_clear_ticket(int* clear_count, int semid, const volatile int* interrupt = n
         if (!reader_connected(semid))
             return false; /* reader is gone — stop waiting on it */
 
+        if (r_state && *r_state != static_cast<int>(jue::State::READING))
+            return false; /* attached but unable to clear this transfer */
+
         if (spins < spin_limit) {
             cpu_relax();
             spins++;
@@ -225,6 +253,7 @@ take_clear_ticket(int* clear_count, int semid, const volatile int* interrupt = n
    writer applies backpressure instead of overwriting data that nobody
    has consumed yet. Returns false when the interrupt flag is raised. */
 static bool wait_for_any_reader_connected(const std::vector<int>& semids,
+                                          int semid_connect,
                                           const volatile int* interrupt = nullptr)
 {
     while (true) {
@@ -234,6 +263,10 @@ static bool wait_for_any_reader_connected(const std::vector<int>& semids,
         }
         if (interrupt_raised(interrupt))
             return false;
+        if (ring_gone(semid_connect)) {
+            fprintf(stderr, "ipcbuf: ring destroyed while waiting for a reader\n");
+            return false;
+        }
         float_sleep(0.05);
     }
 }
@@ -1218,9 +1251,14 @@ int IpcBuf::mark_filled(uint64_t nbytes)
 #endif
 
         for (unsigned iread = 0; iread < sync_->n_readers; ++iread) {
-            /* Only readers that are attached will ever acknowledge; an
-               absent reader's EODACK budget must not be drained. */
+            /* Only readers that are attached AND actively reading this
+               transfer will ever acknowledge. Charging a connected but
+               pre-SOD reader would drain its EODACK budget for a
+               descriptor it can never consume — the leak surfaces later
+               as a writer blocked forever in the EODACK semop below. */
             if (!reader_connected(semid_data_[iread]))
+                continue;
+            if (sync_->reader[iread].r_state != static_cast<int>(State::READING))
                 continue;
 #ifdef _DEBUG
             fprintf(stderr,
@@ -1321,7 +1359,10 @@ bool IpcBuf::wait_for_clear(uint64_t ibuf)
             int semid = semid_data_[iread];
             if (reader_connected(semid))
                 saw_connected = true;
-            if (take_clear_ticket(&sync_->reader[iread].clear, semid, interrupt_))
+            if (take_clear_ticket(&sync_->reader[iread].clear,
+                                  semid,
+                                  interrupt_,
+                                  &sync_->reader[iread].r_state))
                 progressed = true;
         }
 
@@ -1336,12 +1377,16 @@ bool IpcBuf::wait_for_clear(uint64_t ibuf)
             /* Nobody is attached at all: apply backpressure — wait for
                a reader to connect rather than overwrite data nobody
                has consumed. */
-            if (!wait_for_any_reader_connected(semid_data_, interrupt_))
+            if (!wait_for_any_reader_connected(semid_data_, semid_connect_, interrupt_))
                 return false;
         } else {
-            /* Readers were attached but vanished while we waited
-               (crash or unlock): reclaim the slot rather than stall
-               the whole pipeline on a dead reader. */
+            /* Readers are attached but none can clear this slot: they
+               either vanished while we waited (crash or unlock) or are
+               connected-but-not-reading (pre-SOD readers only join at
+               the next transfer boundary). The transfer's only real
+               consumers are gone either way — reclaim the slot rather
+               than stall the whole pipeline behind a reader that can
+               never answer. */
             count_[ibuf]--;
         }
     }
@@ -1898,7 +1943,8 @@ char* IpcBuf::get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 #endif
         // Block until full_count > 0, then atomically decrement
         if (atomic_blocking_decrement(&id->get_sync_ptr()->reader[iread].full,
-                                      id->get_interrupt()) < 0) {
+                                      id->get_interrupt(),
+                                      id->get_semid_connect()) < 0) {
             id->interrupted_ = true;
             fprintf(stderr, "ipcbuf_get_next_read: interrupted\n");
             return nullptr;
@@ -1922,29 +1968,47 @@ char* IpcBuf::get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
             id->set_state(State::READING);
             id->get_sync_ptr()->reader[iread].r_state = static_cast<int>(State::READING);
 
-            id->get_sync_ptr()->reader[iread].r_buf = id->get_sync_ptr()->s_buf[id->get_xfer()];
-            start_byte = id->get_sync_ptr()->s_byte[id->get_xfer()];
+            /* The sod anchor may predate this reader's wake-up by more
+               than a full ring: a reader that connects (or waits) while
+               the stream is young and only gets its first ticket after
+               the stream has wrapped would otherwise start on buffers
+               overwritten several generations ago — every slot holds a
+               complete block, but of the wrong generation, and the
+               reader churns through thousands of mismatched blocks
+               before catching up. Clamp the join point to the oldest
+               buffer the ring still holds intact; only then does the
+               sod byte offset apply. */
+            uint64_t join_buf = id->get_sync_ptr()->s_buf[id->get_xfer()];
+            uint64_t oldest_intact = 0;
+            if (id->get_sync_ptr()->w_buf_curr > id->get_sync_ptr()->nbufs)
+                oldest_intact = id->get_sync_ptr()->w_buf_curr - id->get_sync_ptr()->nbufs;
+            if (join_buf < oldest_intact) {
+                join_buf = oldest_intact;
+                start_byte = 0;
+            } else {
+                start_byte = id->get_sync_ptr()->s_byte[id->get_xfer()];
+            }
+            id->get_sync_ptr()->reader[iread].r_buf = join_buf;
 
-            /* Re-base this slot's backlog level at the anchor. The full
-               counter accumulates every fill since the ring was created
-               (mark_filled increments it unconditionally), which only
-               lines up with r_buf if the slot has consumed everything
-               before the anchor. A slot claimed after several streams —
-               or never used — carries surplus tickets for buffers before
-               s_buf[xfer] and would start on stale data. The ticket for
-               the anchor block itself was already consumed by the
-               decrement above, so the correct level is
-               (w_buf_curr - s_buf - 1): the pending fills AFTER the
-               anchor. An off-by-one here hands the reader one spurious
-               ticket and it runs one block ahead of the writer,
-               reading not-yet-filled slots (observed as streams of
-               zeros in dada_speed). A mark_filled increment stomped by
-               this store is benign: the reader just parks one fill
-               longer; ticket/block alignment is unaffected. */
+            /* Re-base this slot's backlog level at the join point. The
+               full counter accumulates every fill since the ring was
+               created (mark_filled increments it unconditionally), which
+               only lines up with r_buf if the slot has consumed
+               everything before the anchor. A slot claimed after several
+               streams — or never used — carries surplus tickets for
+               buffers before the join point and would start on stale
+               data. The ticket for the join block itself was already
+               consumed by the decrement above, so the correct level is
+               (w_buf_curr - r_buf - 1): the pending fills AFTER it. An
+               off-by-one here hands the reader one spurious ticket and
+               it runs one block ahead of the writer, reading
+               not-yet-filled slots (observed as streams of zeros in
+               dada_speed). A mark_filled increment stomped by this
+               store is benign: the reader just parks one fill longer;
+               ticket/block alignment is unaffected. */
             __atomic_store_n(
                 &id->get_sync_ptr()->reader[iread].full,
-                static_cast<int>(id->get_sync_ptr()->w_buf_curr -
-                                 id->get_sync_ptr()->s_buf[id->get_xfer()] - 1),
+                static_cast<int>(id->get_sync_ptr()->w_buf_curr - join_buf - 1),
                 __ATOMIC_SEQ_CST);
 
 #ifdef _DEBUG
@@ -2149,6 +2213,11 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
         if (interrupt_raised(interrupt_)) {
             interrupted_ = true;
             fprintf(stderr, "ipcbuf_get_next_readable: interrupted\n");
+            return nullptr;
+        }
+
+        if (ring_gone(semid_connect_)) {
+            fprintf(stderr, "ipcbuf_get_next_readable: ring was destroyed\n");
             return nullptr;
         }
 

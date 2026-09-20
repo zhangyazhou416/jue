@@ -1,5 +1,10 @@
+<div align="center">
+  <img src="docs/jue_icon.png" width="120" alt="珏 — 二玉相合,双环成珏"/>
+</div>
+
 ## JUE (Joint Unified Efficient ringbuffer)
-> 珏（jue），二玉相合为一珏。——《说文》
+> 珏（jue），二玉相合为一珏。——《说文》。图标即双环相合:header 环与 data 环成对,
+> 环上刻痕即缓冲槽位。
 
 A PSRDADA-style shared-memory ring buffer for radio-astronomy pipelines: a high-throughput bridge between acquisition, processing, and archival processes. System V shared memory carries the data; atomic counters + futexes carry the hot-path synchronization; System V semaphores handle lifecycle events (SOD/EOD, reader liveness, role locking).
 
@@ -7,19 +12,10 @@ A PSRDADA-style shared-memory ring buffer for radio-astronomy pipelines: a high-
 
 ### 设计总览
 
-```
-                 ┌────────────────────────────────────────────┐
-                 │              DataBlock (key, key+1)        │
-                 │                                            │
-   writer ─────▶│  header ring (key+1)   data ring (key)     │
-   (blockwrite)  │  ┌───┬───┬───┐       ┌───┬───┬───┬───┐     │
-                 │  │ h │ h │ h │       │ B │ B │ B │ B │     │
-   readers ─────▶│  └───┴───┴───┘       └───┬───┴───┴───┘     │
-   (blockread)   │        ▲                 │ full/clear 计数 │
-                 │        │                 ▼                 │
-   viewers ─────▶│        └─────────────────┘  (futex 唤醒)    │
-   (blockview)   └────────────────────────────────────────────┘
-```
+![jue 设计总览:DataBlock 环对(key, key+1)与 writer / reader / viewer 三角色](docs/design_overview.png)
+
+> 矢量原图:[docs/design_overview.svg](docs/design_overview.svg)(修改布局后用
+> `rsvg-convert -z 2 -o docs/design_overview.png docs/design_overview.svg` 重新导出)
 
 - **单写多读，外加任意观测者（viewer）**：写者写入、读者消耗并归还buffer 槽位，viewer 只看不消耗。注意 viewer 的位置取"所有真实
   reader 的最小 r_buf"，自己不推进——没有 reader 消费时 viewer 反复
@@ -148,6 +144,20 @@ key + 0xa0000.. 向上                    每个 buffer 一个 shm 段
 
 DataBlock 对的 header 环整体占据 `key+1` 的同样布局（plain +1，
 不是 key increment）。`dada_cleanup` 对两个 base 都做扫描。
+
+### 动态监视（dada_view）
+
+浏览器实时动画展示环的读写位置（只读 viewer，不影响运行中的管线）：
+
+```bash
+./build/test/test_write dada 60 &          # 或任意真实管线
+python3 apps/dada_view.py -k dada          # 打开 http://127.0.0.1:8765/
+```
+
+页面内容：环形图（槽位按 未写入/已回收/已填充/写者正在写 着色，红箭头 =
+`w_buf_curr`，彩点 = 各 reader 的 `r_buf`，外圈弧 = 各 reader 未读跨度）、
+头环 8 段迷你图、线性视图、填充率历史曲线，以及 writer/reader/xfer
+计数器表格。`--once` 打印一次文本快照；`?ms=100` 调整刷新周期。
 
 ### 故障排查
 
