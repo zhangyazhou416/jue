@@ -233,6 +233,10 @@ int main(int argc, char** argv)
             }
             break;
 #endif
+        default:
+            fprintf(stderr, "dada_db: unknown option '%c' (or missing argument)\n", arg);
+            usage();
+            return -1;
         }
     }
 
@@ -266,6 +270,20 @@ int main(int argc, char** argv)
     }
 #endif
 
+    if (nbufs < 1 || nbufs > 54) {
+        fprintf(stderr,
+                "ERROR: nbufs [%" PRIu64 "] must be in [1, 54] -- the upper bound keeps"
+                " every buffer segment inside the default dada_cleanup scan depth"
+                " (JUE_CLEANUP_DEFAULT_INCREMENTS)\n",
+                nbufs);
+        return -1;
+    }
+
+    if (bufsz < 1) {
+        fprintf(stderr, "ERROR: bufsz must be at least 1 byte\n");
+        return -1;
+    }
+
     if (hdrsz < DADA_DEFAULT_HEADER_SIZE) {
         fprintf(stderr,
                 "ERROR: header size must be greater than the default header size "
@@ -283,6 +301,8 @@ int main(int argc, char** argv)
     }
 
     signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    signal(SIGHUP, signal_handler);
 
     // data block creation
     if (!destroy) {
@@ -339,6 +359,7 @@ int main(int argc, char** argv)
         // create header ring buffer
         if (header.create(dada_key + 1, nhdrs, hdrsz, num_readers) < 0) {
             fprintf(stderr, "Could not create DADA header block\n");
+            data_block.destroy(); /* do not orphan the data ring */
             return -1;
         }
         fprintf(stderr,
@@ -352,10 +373,14 @@ int main(int argc, char** argv)
         if (lock) {
             if (data_block.lock_buffers() < 0) {
                 fprintf(stderr, "Could not lock DADA data block into RAM\n");
+                data_block.destroy();
+                header.destroy();
                 return -1;
             }
             if (header.lock_buffers() < 0) {
                 fprintf(stderr, "Could not lock DADA header block into RAM\n");
+                data_block.destroy();
+                header.destroy();
                 return -1;
             }
         }
@@ -364,11 +389,15 @@ int main(int argc, char** argv)
         if (page) {
             if (header.page_buffers() < 0) {
                 fprintf(stderr, "Could not page DADA header block into RAM\n");
+                data_block.destroy();
+                header.destroy();
                 return -1;
             }
 
             if (data_block.page_buffers() < 0) {
                 fprintf(stderr, "Could not page DADA data block into RAM\n");
+                data_block.destroy();
+                header.destroy();
                 return -1;
             }
         }

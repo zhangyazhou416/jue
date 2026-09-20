@@ -66,7 +66,7 @@ int ipc_semop(int semid, unsigned num, short op, short flag)
     semopbuf.sem_flg = flag;
 
     if (semop(semid, &semopbuf, 1) < 0) {
-        if (!(flag | IPC_NOWAIT)) {
+        if (!(flag & IPC_NOWAIT)) {
             perror("ipc_semop: semop");
         }
         return -1;

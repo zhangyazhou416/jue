@@ -27,6 +27,7 @@
 
    ************************************************************************ */
 
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -79,14 +80,13 @@ typedef struct {
     int w_notify;
     char pad_notify[JUESMBUF_CACHELINE - sizeof(int)];
 
-    /* ---- hot: writer line. Accessed once per block by the writer;
-       w_buf_curr is snapshotted by readers/viewers at connect. */
+    /* ---- hot: the writer line. Accessed once per block transition by
+       the writer; w_buf_curr is snapshotted by readers/viewers at connect. */
     uint64_t w_buf_next; /* count of next buffer to write */
     uint64_t w_buf_curr; /* count of current buffer to write */
-    int w_state;         /* the state of the writer */
     uint64_t w_xfer;     /* the current write transfer number */
-    char pad_writer[JUESMBUF_CACHELINE - 2 * sizeof(uint64_t) -
-                    sizeof(int) - sizeof(uint64_t)];
+    int w_state;         /* the state of the writer (order keeps the line hole-free) */
+    char pad_writer[JUESMBUF_CACHELINE - 3 * sizeof(uint64_t) - sizeof(int)];
 
     /* ---- cold: identity and geometry (connect/disconnect only) ---- */
     key_t semkey_connect;                /* semaphore key for connecting */
@@ -103,6 +103,28 @@ typedef struct {
     uint64_t e_buf[JUESMBUF_XFERS];  /* the last valid buffer when sod is raised */
     uint64_t e_byte[JUESMBUF_XFERS]; /* the last valid byte when sod is raised */
 } ipcsync_t;
+
+/* Layout guarantees.  These structs live in shared memory and are written
+   independently by cooperating processes, so the layout is part of the
+   protocol: any change here shifts every later offset for every process
+   that did not rebuild.  The cache-line rules also keep each reader's hot
+   counters on their own line (false-sharing isolation). */
+#if defined(__cplusplus)
+#define JUE_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define JUE_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+JUE_STATIC_ASSERT(sizeof(ipcreader_t) == JUESMBUF_CACHELINE,
+                  "ipcreader_t must occupy exactly one cache line");
+JUE_STATIC_ASSERT(offsetof(ipcsync_t, w_notify) == JUESMBUF_READERS * JUESMBUF_CACHELINE,
+                  "reader lines must sit directly before w_notify");
+JUE_STATIC_ASSERT(offsetof(ipcsync_t, w_buf_next) ==
+                      offsetof(ipcsync_t, w_notify) + JUESMBUF_CACHELINE,
+                  "writer line must start right after the notify line");
+JUE_STATIC_ASSERT(offsetof(ipcsync_t, semkey_connect) ==
+                      offsetof(ipcsync_t, w_buf_next) + JUESMBUF_CACHELINE,
+                  "cold section must start right after the writer line");
 
 #ifdef __cplusplus
 }

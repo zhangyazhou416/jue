@@ -21,8 +21,10 @@ A PSRDADA-style shared-memory ring buffer for radio-astronomy pipelines: a high-
    (blockview)   └────────────────────────────────────────────┘
 ```
 
-- **单写多读，外加任意观测者（viewer）**：写者写入、读者消耗并归还buffer 槽位，viewer 只看不消耗。
-- **热路径无信号量**：writer→reader 的数据就绪/回收握手走共享内存里的原子计数（`full_count[]`/`clear_count[]`，GCC `__atomic_*` 内建）+ futex 有限时长等待（200 ms 切片）。信号量只用于低频生命周期事件
+- **单写多读，外加任意观测者（viewer）**：写者写入、读者消耗并归还buffer 槽位，viewer 只看不消耗。注意 viewer 的位置取"所有真实
+  reader 的最小 r_buf"，自己不推进——没有 reader 消费时 viewer 反复
+  看到同一块（`dada_header -a` 因此自带去重与 writer 关闭即退出）。
+- **热路径无信号量**：writer→reader 的数据就绪/回收握手走共享内存里的原子票据计数（每 reader 一条 cache line 的 `ipcreader_t`：`reader[i].full` 数据就绪票据、`reader[i].clear` 槽位回收票据，GCC `__atomic_*` 内建）+ futex 有限时长等待（200 ms 切片）。信号量只用于低频生命周期事件
   （SOD/EOD 确认、reader 存活检测、writer/reader 槽位锁定）。
 - **可中断阻塞**：`set_interrupt()` 注册一个 async-signal-safe 的`volatile int*` 标志；所有阻塞等待（get_next_write / get_next_read /get_next_readable / zero_next_write）在标志置位后 ~200 ms 内退出，并可通过 `was_interrupted()` 区分 "中断" 与 "EOD/错误"。
 - **viewer 不再轮询**：写者每推进 `w_buf_curr` 都会原子递增共享内存中的`w_notify` 计数器并 futex 唤醒；viewer 在该计数器上做 200 ms 切片的futex 等待，数据到达即刻醒来，无数据时不再每 100 ms 轮询空转。
@@ -88,13 +90,19 @@ sudo sysctl -w kernel.shmmni=<需要的段数>
 
 ### 容量公式（shmmax 预算）
 
-每个 `dada_db -n N -b B` 环对占用：
+每个 `dada_db -n N -b B` 环对占用（同步段 + N 个数据段）：
 
 ```
-数据环:  (sizeof(ipcsync_t) + N/4 向上取整) 对齐 + N*B（N 段）头环:    同上（B = 头缓冲大小）
+同步段:  align_up(sizeof(ipcsync_t) + N, alignof(key_t)) + N*sizeof(key_t)
+         （CUDA 路径再加 N*sizeof(cudaIpcMemHandle_t)，对齐后接在 key 数组后）
+数据段:  N 个，每段 B 字节
+头环:    同步段公式同上，但段数固定 8（JUESMBUF_XFERS，与 -n 无关），每段 = 头缓冲大小
 ```
 
-段数预算：一个 DataBlock 对 ≈ 2×(N 个 buffer 段 + ~10 个辅助对象)，大规模部署时据此估算 `kernel.shmmni` 与 key 增量扫描范围（`dada_cleanup -n`，默认 64 个增量 ≈ 256 个对象）。
+段数预算：一个 DataBlock 对 ≈ (N+8) 个 buffer 段 + 2×~10 个辅助对象；
+`dada_db` 将 N 限制在 [1, 54]，保证所有段都落在 `dada_cleanup` 默认
+64 个 key 增量的扫描范围内（大规模部署时据此估算 `kernel.shmmni`，
+超出 54 需同步加大 `dada_cleanup -n`）。
 
 ### 基准（dada_speed）
 
@@ -105,7 +113,7 @@ sudo sysctl -w kernel.shmmni=<需要的段数>
 # 1 writer + 4 readers, 3 环 x 64 MiB, 跑 3 秒
 ./build/apps/dada_speed -t 3 -n 3 -b 67108864 -r 4
 
-# -s 皮肤模式：写者只打头尾戳、不 memcpy —— 隔离协议/同步开销
+# -s 瘦模式（skinny）：写者只打头尾戳、不 memcpy —— 隔离协议/同步开销
 ./build/apps/dada_speed -t 2 -r 1 -s
 
 # 小块高频场景

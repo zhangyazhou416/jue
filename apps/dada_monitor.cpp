@@ -34,9 +34,12 @@ static void print_block(uint64_t nbufs,
                         uint64_t written,
                         uint64_t read)
 {
+    /* a disconnected reader slot can report a stale full-counter from a
+       previous writer generation; clamp so free cannot underflow */
+    uint64_t free_bufs = (full_bufs < nbufs) ? nbufs - full_bufs : 0;
     fprintf(stderr,
             "%3" PRIu64 " %3" PRIu64 " %3" PRIu64 " %5" PRIu64 " %5" PRIu64 " ",
-            nbufs - full_bufs,
+            free_bufs,
             full_bufs,
             clear_bufs,
             written,
@@ -89,6 +92,7 @@ int main(int argc, char** argv)
     }
 
     signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
 
     /* hexadecimal shared memory key */
     jue::IpcBuf data_block;

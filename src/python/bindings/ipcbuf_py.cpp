@@ -90,6 +90,13 @@ void bind_ipcbuf(py::module_& m)
             shared memory and semaphore resources are unique.  It supports
             Python's ``with`` statement via lock_write/lock_read context
             managers (see examples).
+
+            Memoryviews returned by :meth:`get_next_write` /
+            :meth:`get_next_read` / :meth:`get_next_readable` hold a
+            reference to this object, so the Python object (not the shm
+            segment) stays alive while a view exists.  Call :meth:`destroy`
+            only once no views remain — it releases the IPC resources
+            themselves.
     )pbdoc")
         // ---- construction --------------------------------------------
         .def(
@@ -165,12 +172,24 @@ void bind_ipcbuf(py::module_& m)
             "disable_sod",
             &IpcBuf::disable_sod,
             R"pbdoc(Cancel a pending start-of-data — return to WRITER from WCHANGE.)pbdoc")
-        .def("enable_sod",
-             &IpcBuf::enable_sod,
-             py::arg("start_buf"),
-             py::arg("start_byte"),
-             R"pbdoc(
+        .def(
+            "enable_sod",
+            [](IpcBuf& b, uint64_t start_buf, uint64_t start_byte) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = b.enable_sod(start_buf, start_byte);
+                }
+                if (rc < 0)
+                    throw py::value_error("could not enable sod");
+            },
+            py::arg("start_buf"),
+            py::arg("start_byte"),
+            R"pbdoc(
                  Raise the start-of-data flag to begin a new transfer.
+
+                 Waits for each attached reader's SOD acknowledgement
+                 (semaphore), so the GIL is released while waiting.
 
                  Args:
                      start_buf: First buffer number of this transfer.
@@ -217,13 +236,24 @@ void bind_ipcbuf(py::module_& m)
                  readers clear it. Raises ``ValueError`` on error or after an
                  interrupt (check the :attr:`interrupted` property).
             )pbdoc")
-        .def("mark_filled",
-             &IpcBuf::mark_filled,
-             py::arg("nbytes"),
-             R"pbdoc(
+        .def(
+            "mark_filled",
+            [](IpcBuf& b, uint64_t nbytes) -> int64_t {
+                int64_t rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = b.mark_filled(nbytes);
+                }
+                return rc;
+            },
+            py::arg("nbytes"),
+            R"pbdoc(
                  Mark the last buffer as filled with *nbytes* bytes of data.
 
-                 Increments the writer position and notifies all readers.
+                 Increments the writer position and notifies all readers. An
+                 end-of-transfer call waits for each attached reader's EOD
+                 acknowledgement (semaphore), so the GIL is released while
+                 waiting.
              )pbdoc")
         .def("tell_write",
              &IpcBuf::tell_write,
@@ -382,7 +412,7 @@ void bind_ipcbuf(py::module_& m)
         .def_property_readonly(
             "read_index",
             &IpcBuf::get_read_index,
-            "Current read position in the ring (``r_bufs[0] % nbufs``).")
+            "Current read position of reader 0 in the ring (``reader[0].r_buf % nbufs``).")
         .def_property_readonly(
             "nclear",
             &IpcBuf::get_nclear,
@@ -426,7 +456,16 @@ void bind_ipcbuf(py::module_& m)
         // ---- reset -----------------------------------------------------
         .def("reset",
              &IpcBuf::reset,
-             R"pbdoc(Soft reset: rewind all readers to the current write position.)pbdoc")
+             R"pbdoc(
+                 Soft reset.
+
+                 Writers/admin callers: stamp a stream-wide end-of-data at
+                 the writer's position and rewind every reader's position
+                 there.  Readers: **no-op** -- a closing reader must never
+                 touch ring-global state (with multiple readers, the first
+                 one to close would otherwise rewind all the others).
+                 Use :meth:`hard_reset` for a full zeroing.
+             )pbdoc")
         .def(
             "hard_reset",
             &IpcBuf::hard_reset,

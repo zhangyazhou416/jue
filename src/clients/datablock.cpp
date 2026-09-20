@@ -78,7 +78,10 @@ void jue::DataBlock::connect(int timeout)
             header_addresses = header_block->get_buffer_ptrs();
             data_addresses = data_block->get_buffer_ptrs();
 
-            header = (char*)malloc(header_bufsz);
+            /* calloc: the Python `header` property exposes this buffer
+               before the first read_header() fills it — never leak shm
+               garbage into a script. */
+            header = (char*)calloc(1, header_bufsz);
             if (!header)
                 throw std::runtime_error("could not allocate header buffer");
 

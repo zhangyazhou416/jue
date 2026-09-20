@@ -376,6 +376,7 @@ void bind_datablock(py::module_& m)
         .def(
             "__enter__",
             [](DataBlockWrite& db) -> DataBlockWrite& {
+                py::gil_scoped_release release; /* lock acquisition blocks */
                 db.lock();
                 return db;
             },
@@ -386,6 +387,7 @@ void bind_datablock(py::module_& m)
                const py::object&,
                const py::object&,
                const py::object&) -> bool {
+                py::gil_scoped_release release; /* unlock may finalise+signal EOD */
                 db.unlock();
                 return false; /* never suppress exceptions */
             },
@@ -509,7 +511,10 @@ void bind_datablock(py::module_& m)
                      offset: Byte offset, interpreted relative to *whence*.
                      whence: ``0`` = SEEK_SET, ``1`` = SEEK_CUR, ``2`` = SEEK_END.
                  Returns:
-                     The new absolute byte position.
+                     The new absolute byte position.  Out-of-range seeks are
+                     clamped (or rejected with a message on stderr) rather
+                     than raised — pair with :meth:`tell` if the position
+                     matters.
              )pbdoc")
 
         // ---- direct block access ---------------------------------------
@@ -556,6 +561,7 @@ void bind_datablock(py::module_& m)
         .def(
             "__enter__",
             [](DataBlockRead& db) -> DataBlockRead& {
+                py::gil_scoped_release release; /* blocks until a reader slot + SOD */
                 db.lock();
                 return db;
             },
@@ -566,6 +572,7 @@ void bind_datablock(py::module_& m)
                const py::object&,
                const py::object&,
                const py::object&) -> bool {
+                py::gil_scoped_release release;
                 db.unlock();
                 return false; /* never suppress exceptions */
             },
@@ -672,14 +679,22 @@ void bind_datablock(py::module_& m)
                      offset: Byte offset, interpreted relative to *whence*.
                      whence: ``0`` = SEEK_SET, ``1`` = SEEK_CUR, ``2`` = SEEK_END.
                  Returns:
-                     The new absolute byte position.
+                     The new absolute byte position.  Out-of-range seeks are
+                     clamped (or rejected with a message on stderr) rather
+                     than raised — pair with :meth:`tell` if the position
+                     matters.
              )pbdoc")
         .def("eod",
              [](DataBlockView& db) -> bool {
                  py::gil_scoped_release release;
                  return db.eod() != 0;
              },
-             R"pbdoc(``True`` when the writer has signalled end-of-data.)pbdoc")
+             R"pbdoc(
+                 ``True`` when this view itself has reached end-of-data
+                 (the view state is VSTOP — the view consumed through the
+                 end of the current transfer), not merely when the writer
+                 has signalled EOD somewhere in the ring.
+             )pbdoc")
         .def(
             "view_eod",
             [](DataBlockView& db, uint64_t byte_resolution) -> int64_t {
@@ -738,6 +753,7 @@ void bind_datablock(py::module_& m)
         .def(
             "__enter__",
             [](DataBlockView& db) -> DataBlockView& {
+                py::gil_scoped_release release;
                 db.lock();
                 return db;
             },
@@ -748,6 +764,7 @@ void bind_datablock(py::module_& m)
                const py::object&,
                const py::object&,
                const py::object&) -> bool {
+                py::gil_scoped_release release;
                 db.unlock();
                 return false; /* never suppress exceptions */
             },

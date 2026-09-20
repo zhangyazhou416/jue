@@ -49,8 +49,8 @@ static void usage(const char* prog)
             "Prerequisites:\n"
             "  - create the ring buffer first:  dada_db -k <key> -n <nbufs> -b <bufsz>\n"
             "  - start this writer, then start test_read with the same key.\n"
-            "    (A reader that attaches before the writer opens the block sees\n"
-            "    end-of-data immediately - an ipcbuf limitation, not a test bug.)\n"
+            "    (A reader may also start first: it waits for start-of-data.\n"
+            "    Starting the writer first simply guarantees data is flowing.)\n"
             "  - the writer blocks once the ring is full until the reader drains it\n",
             prog,
             prog);
@@ -142,12 +142,10 @@ int main(int argc, char* argv[])
         return -1;
     }
 
-    printf("connected: key=0x%s blocks=%lu bufsz=%lu bytes\n",
+    printf("connected: key=%s blocks=%lu bufsz=%lu bytes\n",
            key.c_str(),
            static_cast<unsigned long>(db->get_data_nbufs()),
            static_cast<unsigned long>(buf_size));
-
-    char* buf = new char[buf_size];
 
     db->lock();
     db->open();
@@ -169,59 +167,43 @@ int main(int argc, char* argv[])
 
     uint64_t block = 0;
     uint64_t total_bytes = 0;
-    uint64_t win_blocks = 0;
-    uint64_t win_bytes = 0;
     double t0 = monotonic_now();
-    double t_win = t0;
-    uint64_t i = 0;
     while (!g_stop) {
         double now = monotonic_now();
         if ((seconds > 0) && (now - t0 >= seconds))
             break;
 
-        // fill_block(buf, buf_size, block);
-        // ssize_t nwritten = db->write_data(buf, buf_size);
-        // if (nwritten != static_cast<ssize_t>(buf_size)) {
-        //     fprintf(stderr,
-        //             "test_write: short write: %zd of %lu bytes\n",
-        //             nwritten,
-        //             static_cast<unsigned long>(buf_size));
-        //     break;
-        // }
-
         void* data = db->open_block();
         if (!data) {
-            // No more data available: the writer has raised end-of-data.
+            // Interrupted, or the block ended unexpectedly.
             break;
         }
 
         fill_block((char*)data, buf_size, block);
-
-        // if (i == 4) {
-        //     /* Force stop: closing a block with fewer bytes than bufsz ends
-        //        the transfer — mark_filled raises end-of-data on this xfer,
-        //        so the reader sees this short block as the last one. */
-        //     if (db->close_block(1) < 0) {
-        //         fprintf(stderr, "test_write: close_block failed\n");
-        //         break;
-        //     }
-        //     printf("%ld\n", i++);
-        //     break;
-        // }
 
         if (db->close_block(buf_size) < 0) {
             fprintf(stderr, "test_write: close_block failed\n");
             break;
         }
 
-        printf("%ld\n", i++);
+        total_bytes += buf_size;
+        block++;
     }
+
+    double span = monotonic_now() - t0;
 
     // Raising end-of-data lets a running reader finish cleanly.
     db->close();
     db->unlock();
 
-    delete[] buf;
+    if (span <= 0.0)
+        span = 1e-9;
+    printf("wrote %lu blocks, %lu bytes in %.3f s (%.2f MiB/s)\n",
+           (unsigned long) block,
+           (unsigned long) total_bytes,
+           span,
+           (double) total_bytes / (1024.0 * 1024.0) / span);
+
     delete db;
     return 0;
 }

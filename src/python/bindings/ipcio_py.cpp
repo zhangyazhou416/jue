@@ -100,11 +100,22 @@ void bind_ipcio(py::module_& m)
              )pbdoc")
 
         // ---- Open / Close ----------------------------------------------
-        .def("open",
-             &IpcIO::open,
-             py::arg("rdwrt"),
-             R"pbdoc(
+        .def(
+            "open",
+            [](IpcIO& io, char rdwrt) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.open(rdwrt);
+                }
+                return rc;
+            },
+            py::arg("rdwrt"),
+            R"pbdoc(
                  Open the I/O stream for reading or writing.
+
+                 Active modes (``'W'``/``'R'``) acquire the writer/reader
+                 lock, so the GIL is released while waiting.
 
                  Args:
                      rdwrt: Mode character — ``'r'`` (inactive reader), ``'R'``
@@ -113,44 +124,108 @@ void bind_ipcio(py::module_& m)
                  Returns:
                      0 on success, -1 on error.
              )pbdoc")
-        .def("close",
-             &IpcIO::close,
-             R"pbdoc(Close the I/O stream and release the lock.)pbdoc")
-        .def("stop",
-             &IpcIO::stop,
-             R"pbdoc(Stop writing (signal EOD) without releasing the writer lock.)pbdoc")
+        .def(
+            "close",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.close();
+                }
+                return rc;
+            },
+            R"pbdoc(
+                 Close the I/O stream and release the lock.
+
+                 Finalising a writer stream waits for reader EOD
+                 acknowledgements, so the GIL is released while waiting.
+             )pbdoc")
+        .def(
+            "stop",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.stop();
+                }
+                return rc;
+            },
+            R"pbdoc(
+                 Stop writing (signal EOD) without releasing the writer lock.
+
+                 Waits for reader EOD acknowledgements, so the GIL is
+                 released while waiting.
+             )pbdoc")
         .def_property_readonly("is_open",
                                &IpcIO::is_open,
                                "``True`` when the I/O stream is currently open.")
 
         // ---- Simplified single-writer / multi-reader API ----------------
-        .def("begin_writing",
-             &IpcIO::begin_writing,
-             R"pbdoc(
+        .def(
+            "begin_writing",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.begin_writing();
+                }
+                return rc;
+            },
+            R"pbdoc(
                  Lock as writer, register SOD, and prepare for streaming writes.
 
                  Convenience wrapper around ``open('W')`` + ``start(0)``.
+                 Waits for the writer lock and reader SOD acknowledgements,
+                 so the GIL is released while waiting.
                  Returns 0 on success, -1 on error.
              )pbdoc")
-        .def("end_writing",
-             &IpcIO::end_writing,
-             R"pbdoc(
+        .def(
+            "end_writing",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.end_writing();
+                }
+                return rc;
+            },
+            R"pbdoc(
                  Signal EOD (if writing), finalise the current buffer, and unlock.
 
                  Convenience wrapper around ``stop()`` + ``close()``.
+                 Waits for reader EOD acknowledgements, so the GIL is
+                 released while waiting.
                  Returns 0 on success, -1 on error.
              )pbdoc")
-        .def("begin_reading",
-             &IpcIO::begin_reading,
-             R"pbdoc(
+        .def(
+            "begin_reading",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.begin_reading();
+                }
+                return rc;
+            },
+            R"pbdoc(
                  Lock as reader, wait for SOD, and prepare for streaming reads.
 
                  Convenience wrapper around ``open('R')``.
+                 Waits for a reader slot and start-of-data, so the GIL is
+                 released while waiting.
                  Returns 0 on success, -1 on error.
              )pbdoc")
-        .def("end_reading",
-             &IpcIO::end_reading,
-             R"pbdoc(
+        .def(
+            "end_reading",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.end_reading();
+                }
+                return rc;
+            },
+            R"pbdoc(
                  Unlock the reader.
 
                  Convenience wrapper around ``close()``.
@@ -158,11 +233,22 @@ void bind_ipcio(py::module_& m)
              )pbdoc")
 
         // ---- Start of data ----------------------------------------------
-        .def("start",
-             &IpcIO::start,
-             py::arg("byte"),
-             R"pbdoc(
+        .def(
+            "start",
+            [](IpcIO& io, uint64_t byte) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.start(byte);
+                }
+                return rc;
+            },
+            py::arg("byte"),
+            R"pbdoc(
                  Mark the start of a data transfer at the given byte offset.
+
+                 Waits for reader SOD acknowledgements, so the GIL is
+                 released while waiting.
 
                  Args:
                      byte: Byte offset (usually 0).
@@ -348,20 +434,39 @@ void bind_ipcio(py::module_& m)
                  Use this for partial writes when you want to add more data
                  later.  Returns 0 on success, -1 on error.
              )pbdoc")
-        .def("close_block_write",
-             &IpcIO::close_block_write,
-             py::arg("bytes"),
-             R"pbdoc(
+        .def(
+            "close_block_write",
+            [](IpcIO& io, uint64_t bytes) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.close_block_write(bytes);
+                }
+                return rc;
+            },
+            py::arg("bytes"),
+            R"pbdoc(
                  Close the current write block and mark *bytes* bytes as filled.
 
-                 This publishes the data to readers.  Returns 0 on success,
-                 -1 on error.
+                 This publishes the data to readers. A short block ends the
+                 transfer and waits for reader EOD acknowledgements, so the
+                 GIL is released while waiting.
+                 Returns 0 on success, -1 on error.
              )pbdoc")
-        .def("zero_next_block",
-             &IpcIO::zero_next_block,
-             R"pbdoc(
+        .def(
+            "zero_next_block",
+            [](IpcIO& io) {
+                int rc;
+                {
+                    py::gil_scoped_release release;
+                    rc = io.zero_next_block();
+                }
+                return rc;
+            },
+            R"pbdoc(
                  Zero-fill the next block.  Convenience for opening a block,
                  zeroing it, and closing it in one call.
+                 Waits for buffer space, so the GIL is released while waiting.
              )pbdoc")
 
         // ---- Clocking ----------------------------------------------------
@@ -382,15 +487,19 @@ void bind_ipcio(py::module_& m)
         .def(
             "__enter__",
             [](IpcIO& io) -> IpcIO& {
+                int rc = 0;
+                bool reading = io.read_write_mode() == 'r';
                 switch (io.read_write_mode()) {
                 case 'r':
-                    if (io.begin_reading() < 0)
-                        throw py::value_error("could not begin reading");
+                case 'w': {
+                    /* begin_* blocks (lock acquisition, SOD wait, EOD
+                       acknowledgements): release the GIL for the wait and
+                       only build the Python exception once it is held
+                       again. */
+                    py::gil_scoped_release release;
+                    rc = reading ? io.begin_reading() : io.begin_writing();
                     break;
-                case 'w':
-                    if (io.begin_writing() < 0)
-                        throw py::value_error("could not begin writing");
-                    break;
+                }
                 case 'R':
                 case 'W':
                     break; /* already active */
@@ -399,6 +508,9 @@ void bind_ipcio(py::module_& m)
                         "call open('w')/open('r') (or create/connect) before "
                         "entering an IpcIO context");
                 }
+                if (rc < 0)
+                    throw py::value_error(reading ? "could not begin reading"
+                                                  : "could not begin writing");
                 return io;
             })
         .def(

@@ -87,6 +87,7 @@ static void run_reader(int pipe_fd, double t0)
     uint64_t sink = 0;
     try {
         jue::DataBlockRead r(g_key.c_str());
+        const uint64_t bufsz = r.get_data_bufsz();
         r.set_interrupt(&quit_flag);
         r.lock();
         r.read_header();
@@ -116,7 +117,21 @@ static void run_reader(int pipe_fd, double t0)
                     expect = seq;
                 }
                 expect++;
-                sink += ((unsigned char*)b)[n - 1];
+                /* the writer also stamps the block number into the last
+                   byte; verify it so tail corruption is not silently
+                   swallowed into the `sink` checksum */
+                unsigned char tail = ((unsigned char*)b)[n - 1];
+                if (n == bufsz && tail != (unsigned char)seq) {
+                    if (res.errors < 8)
+                        fprintf(stderr,
+                                "dada_speed: reader tail error: got %02x want %02x "
+                                "(blocks=%lu)\n",
+                                tail,
+                                (unsigned char)seq,
+                                (unsigned long)res.blocks);
+                    res.errors++;
+                }
+                sink += tail;
                 res.bytes += n;
             }
             r.close_block(n);
@@ -286,6 +301,9 @@ int main(int argc, char** argv)
             }
             if (pid == 0) {
                 close(pfd[0]);
+                /* do not hold read ends of earlier readers' pipes */
+                for (int fd : pipefds)
+                    close(fd);
                 run_reader(pfd[1], t0);   /* never returns */
             }
             close(pfd[1]);
@@ -361,6 +379,10 @@ int main(int argc, char** argv)
         /* readers park until EOD; on writer failure give up on them */
         for (pid_t pid : pids)
             kill(pid, SIGKILL);
+        for (pid_t pid : pids) {
+            int status;
+            waitpid(pid, &status, 0);
+        }
     }
 
     for (int fd : pipefds)

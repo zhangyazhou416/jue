@@ -333,9 +333,13 @@ void IpcBuf::move_from(IpcBuf&& other) noexcept
     cuda_handles_ = other.cuda_handles_;
 #endif
 
-    // Reset source to safe disconnected state
+    // Reset source to a fully pristine disconnected state
     other.state_ = State::DISCONNECTED;
     other.iread_ = -1;
+    other.xfer_ = 0;
+    other.viewbuf_ = 0;
+    other.soclock_buf_ = 0;
+    other.interrupted_ = false;
     other.sync_ = nullptr;
     other.syncid_ = -1;
     other.semid_connect_ = -1;
@@ -394,11 +398,6 @@ int IpcBuf::sync_get(key_t key, uint64_t nbufs, int flag)
     cuda_handles_ = reinterpret_cast<cudaIpcMemHandle_t*>(
         align_up(reinterpret_cast<size_t>(shmkey_ + nbufs),
                  alignof(cudaIpcMemHandle_t)));
-#endif
-
-#ifdef HAVE_CUDA
-    // cuda_handles_ points right after shmkey_ in shared memory
-    cuda_handles_ = reinterpret_cast<cudaIpcMemHandle_t*>(shmkey_ + nbufs);
 #endif
 
 #ifdef _DEBUG
@@ -1022,10 +1021,17 @@ int IpcBuf::enable_sod(uint64_t start_buf, uint64_t start_byte)
     sync_->s_buf[xfer_] = start_buf;
     sync_->s_byte[xfer_] = start_byte;
 
-    /* Changed to fix a bug where a reader is still reading this xfer
-       and the writer wants to start writing to it... */
-    if (sync_->w_buf_curr == 0)
-        sync_->eod[xfer_] = 0;
+    /* enable_sod declares the start of stream xfer_: retire any EOD
+       state left over under this index — the create-time eod[]=1
+       initialisation, or the flag raised by the stream that used this
+       index eight generations ago. The old w_buf_curr==0 condition
+       kept eod set for every xfer >= 1, so a reader joining stream k
+       saw the stale flag with a stale e_buf and stopped (RSTOP) before
+       any data of the new stream arrived. Readers still consuming an
+       EARLIER stream are indexed by their own r_xfer and do not read
+       this flag; a genuine index collision only occurs at the mod-8
+       wrap, where the old condition offered no protection either. */
+    sync_->eod[xfer_] = 0;
 
 #ifdef _DEBUG
     fprintf(stderr,
@@ -1302,14 +1308,19 @@ bool IpcBuf::wait_for_clear(uint64_t ibuf)
         bool saw_connected = false;
         bool progressed = false;
 
-        /* Consume one "cleared" ticket from every attached reader; an
-           unattached reader holds nothing (it was skipped when the
-           buffer was offered, or has already released its tickets). */
+        /* Try to take one "cleared" ticket from EVERY configured reader,
+           connected or not: a reader that disconnected (or crashed) with
+           tickets still pending leaves them stranded in its counter, and
+           the writer's slot ledger must retire them or a later writer
+           generation stalls on an inherited ledger it can never settle.
+           take_clear_ticket already handles both cases — it CAS-takes a
+           stranded ticket immediately, and parks only while the reader
+           is actually connected (empty counter + gone reader returns
+           false at once). */
         for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
             int semid = semid_data_[iread];
-            if (!reader_connected(semid))
-                continue;
-            saw_connected = true;
+            if (reader_connected(semid))
+                saw_connected = true;
             if (take_clear_ticket(&sync_->reader[iread].clear, semid, interrupt_))
                 progressed = true;
         }
@@ -1441,7 +1452,9 @@ uint64_t IpcBuf::get_sodack() const
 uint64_t IpcBuf::get_sodack_iread(int iread) const
 {
     int val = semctl(semid_data_[iread], JUESMBUF_SODACK_SEM, GETVAL);
-    return (val >= 0) ? static_cast<uint64_t>(val) : static_cast<uint64_t>(val);
+    if (val < 0)
+        return 0; /* semctl failed (no connection): report as empty */
+    return static_cast<uint64_t>(val);
 }
 
 uint64_t IpcBuf::get_eodack() const
@@ -1454,7 +1467,9 @@ uint64_t IpcBuf::get_eodack() const
 uint64_t IpcBuf::get_eodack_iread(int iread) const
 {
     int val = semctl(semid_data_[iread], JUESMBUF_EODACK_SEM, GETVAL);
-    return (val >= 0) ? static_cast<uint64_t>(val) : static_cast<uint64_t>(val);
+    if (val < 0)
+        return 0; /* semctl failed (no connection): report as empty */
+    return static_cast<uint64_t>(val);
 }
 
 int IpcBuf::get_reader_conn() const
@@ -1738,13 +1753,31 @@ int IpcBuf::lock_read()
         stderr, "ipcbuf_lock_read: r_state=%d\n", iread_, sync_->reader[iread_].r_state);
 #endif
 
-    if (sync_->reader[iread_].r_state == static_cast<int>(State::DISCONNECTED))
-        state_ = State::READER;
-    else
-        state_ = State::READING;
+    /* A claimed slot is a fresh incarnation of this reader index: the
+       previous holder is gone (SEM_UNDO restored READER_CONN) and any
+       state it left behind is stale. Always enter as READER so the
+       first get_next_read goes through the SOD branch (re-anchor at the
+       current stream's start, acknowledge SOD). Inheriting RSTOP or
+       READING used to skip that branch entirely: no re-anchor, no xfer
+       bookkeeping, and a silently drained SODACK budget. */
+    state_ = State::READER;
     sync_->reader[iread_].r_state = static_cast<int>(state_);
 
-    xfer_ = sync_->reader[iread_].r_xfer % JUESMBUF_XFERS;
+    /* Join the writer's CURRENT stream — or, while the writer is between
+       streams (last one closed, next one not yet SOD'd), the last
+       COMPLETED stream: w_xfer has already been bumped past it, but the
+       data in the backlog belongs to it and its s_buf/eod/e_buf are the
+       only meaningful anchor; joining index w_xfer there would latch
+       onto a slot whose state still holds stale create-time values.
+       A slot idle for several streams (or never used) carries a stale
+       r_xfer, and anchoring at s_buf[stale] would start reading an old
+       stream's position. w_xfer==0 (virgin ring) keeps 0: the reader
+       parks until the first SOD. */
+    uint64_t join_xfer = sync_->w_xfer;
+    if (sync_->w_state != static_cast<int>(State::WRITING) && join_xfer > 0)
+        join_xfer--;
+    sync_->reader[iread_].r_xfer = join_xfer;
+    xfer_ = join_xfer % JUESMBUF_XFERS;
 
 #ifdef _DEBUG
     fprintf(stderr,
@@ -1891,6 +1924,28 @@ char* IpcBuf::get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 
             id->get_sync_ptr()->reader[iread].r_buf = id->get_sync_ptr()->s_buf[id->get_xfer()];
             start_byte = id->get_sync_ptr()->s_byte[id->get_xfer()];
+
+            /* Re-base this slot's backlog level at the anchor. The full
+               counter accumulates every fill since the ring was created
+               (mark_filled increments it unconditionally), which only
+               lines up with r_buf if the slot has consumed everything
+               before the anchor. A slot claimed after several streams —
+               or never used — carries surplus tickets for buffers before
+               s_buf[xfer] and would start on stale data. The ticket for
+               the anchor block itself was already consumed by the
+               decrement above, so the correct level is
+               (w_buf_curr - s_buf - 1): the pending fills AFTER the
+               anchor. An off-by-one here hands the reader one spurious
+               ticket and it runs one block ahead of the writer,
+               reading not-yet-filled slots (observed as streams of
+               zeros in dada_speed). A mark_filled increment stomped by
+               this store is benign: the reader just parks one fill
+               longer; ticket/block alignment is unaffected. */
+            __atomic_store_n(
+                &id->get_sync_ptr()->reader[iread].full,
+                static_cast<int>(id->get_sync_ptr()->w_buf_curr -
+                                 id->get_sync_ptr()->s_buf[id->get_xfer()] - 1),
+                __ATOMIC_SEQ_CST);
 
 #ifdef _DEBUG
             fprintf(stderr,

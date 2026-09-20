@@ -69,14 +69,18 @@ int main(int argc, char** argv)
     }
 
     int removed = ipc_cleanup(key, max_increments);
+    unsigned hdr_key = static_cast<unsigned>(key) + 1u;
     /* A DataBlock pair places the header ring at key+1 — a plain +1 that no
-       key-increment scan of the data ring reaches. */
-    removed += ipc_cleanup(key + 1, max_increments);
+       key-increment scan of the data ring reaches.  Skip it when the +1
+       wraps past 32 bits (key 0xffffffff): key 0 is IPC_PRIVATE, never a
+       real ring. */
+    if (hdr_key != 0)
+        removed += ipc_cleanup(static_cast<key_t>(hdr_key), max_increments);
     fprintf(stdout,
             "dada_cleanup: removed %d IPC object(s) for key %x and %x (+%d increments)\n",
             removed,
             static_cast<unsigned>(key),
-            static_cast<unsigned>(key + 1),
+            hdr_key,
         max_increments);
 
     return 0;

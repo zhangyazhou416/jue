@@ -46,16 +46,48 @@ static void usage(const char* prog)
             "  seconds   read for this many seconds, then stop\n"
             "            [default: 0 = read until end-of-data]\n"
             "\n"
-            "Every block is checked against the pattern written by test_write; the\n"
-            "return code is non-zero if any block fails verification.\n"
+            "Every block is verified against the pattern written by test_write\n"
+            "(sequence number in the first 8 bytes, (seq+i) & 0xFF in byte i).\n"
+            "The return code is non-zero if any block fails verification.\n"
             "\n"
-            "Start test_write (let it open the block) before starting this reader:\n"
-            "attaching to a block with no active writer sees end-of-data immediately.\n",
+            "Start test_write first, then this reader: a reader that attaches to a\n"
+            "ring no writer has ever opened waits for start-of-data (Ctrl-C works),\n"
+            "but starting the writer first guarantees data is already flowing.\n",
             prog,
             prog);
 }
 
+/* Verify one block against fill_block()'s pattern.  Returns the number of
+   bad bytes; *seq_out receives the in-band sequence number. */
+static uint64_t verify_block(const unsigned char* data,
+                             uint64_t nbytes,
+                             uint64_t block_index,
+                             uint64_t* seq_out)
+{
+    if (nbytes < sizeof(uint64_t))
+        return 0; /* nothing to check on a truncated final block */
 
+    uint64_t seq = 0;
+    memcpy(&seq, data, sizeof(seq));
+    *seq_out = seq;
+
+    uint64_t bad = 0;
+    for (uint64_t i = sizeof(seq); i < nbytes; ++i) {
+        if (data[i] != (unsigned char) ((seq + i) & 0xFF)) {
+            if (bad < 4) {
+                fprintf(stderr,
+                        "test_read: block %lu (seq %lu): byte %lu: got %02x want %02x\n",
+                        (unsigned long) block_index,
+                        (unsigned long) seq,
+                        (unsigned long) i,
+                        data[i],
+                        (unsigned char) ((seq + i) & 0xFF));
+            }
+            bad++;
+        }
+    }
+    return bad;
+}
 
 int main(int argc, char* argv[])
 {
@@ -107,7 +139,7 @@ int main(int argc, char* argv[])
         return -1;
     }
 
-    printf("connected: key=0x%s blocks=%lu bufsz=%lu bytes\n",
+    printf("connected: key=%s blocks=%lu bufsz=%lu bytes\n",
            key.c_str(),
            static_cast<unsigned long>(db->get_data_nbufs()),
            static_cast<unsigned long>(db->get_data_bufsz()));
@@ -132,11 +164,10 @@ int main(int argc, char* argv[])
     uint64_t block = 0;
     uint64_t total_bytes = 0;
     uint64_t bad_blocks = 0;
-    uint64_t win_blocks = 0;
-    uint64_t win_bytes = 0;
-    uint64_t prev_seq = UINT64_MAX; /* not yet seen: no continuity check */
+    uint64_t bad_bytes = 0;
+    uint64_t expect_seq = 0;
+    int have_seq = 0; /* first block sets the baseline: mid-stream join */
     double t0 = monotonic_now();
-    double t_win = t0;
 
     while (!g_stop) {
         double now = monotonic_now();
@@ -151,18 +182,54 @@ int main(int argc, char* argv[])
 
         uint64_t nbytes = db->get_buf_bytes();
 
-        printf("nbytes = %ld\n", nbytes);
-  
-        if (db->close_block(nbytes) < 0) {
-            fprintf(stderr, "test_read: close_block failed\n");
-            break;
+        uint64_t seq = 0;
+        uint64_t bad = verify_block((const unsigned char*) data, nbytes, block, &seq);
+        bad_bytes += bad;
+        if (bad)
+            bad_blocks++;
+
+        if (nbytes >= sizeof(uint64_t)) {
+            if (!have_seq) {
+                have_seq = 1;
+                expect_seq = seq;
+            } else if (seq != expect_seq) {
+                fprintf(stderr,
+                        "test_read: sequence error at block %lu: got %lu want %lu\n",
+                        (unsigned long) block,
+                        (unsigned long) seq,
+                        (unsigned long) expect_seq);
+                bad_blocks++;
+                expect_seq = seq; /* resynchronise on the block we actually got */
+            }
+            expect_seq++;
         }
 
+        total_bytes += nbytes;
+        block++;
+
+        if (db->close_block(nbytes) < 0) {
+            fprintf(stderr, "test_read: close_block failed\n");
+            bad_blocks++;
+            break;
+        }
     }
+
+    double span = monotonic_now() - t0;
 
     db->close();
     db->unlock();
-
     delete db;
-    return 0;
+
+    if (span <= 0.0)
+        span = 1e-9;
+    printf("read %lu blocks, %lu bytes in %.3f s (%.2f MiB/s): "
+           "%lu bad block(s), %lu bad byte(s)\n",
+           (unsigned long) block,
+           (unsigned long) total_bytes,
+           span,
+           (double) total_bytes / (1024.0 * 1024.0) / span,
+           (unsigned long) bad_blocks,
+           (unsigned long) bad_bytes);
+
+    return bad_blocks ? 1 : 0;
 }
