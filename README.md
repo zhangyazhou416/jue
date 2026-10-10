@@ -8,6 +8,8 @@
 
 A PSRDADA-style shared-memory ring buffer for radio-astronomy pipelines: a high-throughput bridge between acquisition, processing, and archival processes. System V shared memory carries the data; atomic counters + futexes carry the hot-path synchronization; System V semaphores handle lifecycle events (SOD/EOD, reader liveness, role locking).
 
+> 文档：[入门教程](docs/tutorial.md) — 从命令行工具到 C++/Python 搭建管线；[API 参考](docs/api.md) — 全量方法签名、失败契约与工具选项。
+
 ---
 
 ### 设计总览
@@ -25,6 +27,9 @@ A PSRDADA-style shared-memory ring buffer for radio-astronomy pipelines: a high-
 - **可中断阻塞**：`set_interrupt()` 注册一个 async-signal-safe 的`volatile int*` 标志；所有阻塞等待（get_next_write / get_next_read /get_next_readable / zero_next_write）在标志置位后 ~200 ms 内退出，并可通过 `was_interrupted()` 区分 "中断" 与 "EOD/错误"。
 - **viewer 不再轮询**：写者每推进 `w_buf_curr` 都会原子递增共享内存中的`w_notify` 计数器并 futex 唤醒；viewer 在该计数器上做 200 ms 切片的futex 等待，数据到达即刻醒来，无数据时不再每 100 ms 轮询空转。
 - **崩溃安全**：reader 崩溃由 READER_CONN 信号量的 `SEM_UNDO` 检出，其遗留的 clear 票据被作废，写者不会被死锁；写者崩溃由读者侧EOD/超时路径感知。
+- **接入即校验**：`connect()` 在触碰任何字段前先核对共享段的 `magic`/`layout_version`，不兼容直接拒绝；`create()` 对 `nbufs`/`bufsz`/`num_readers` 做完整校验（越界参数报错而不是越界写）。
+- **随块元数据**：写者在发布块之前写入元数据槽，读者/观测者拿到块的同时读到它（C++ `set_block_meta`/`get_block_meta`，Python 同名 API）。就绪票据的 SEQ_CST RMW 保证元数据与数据同时可见，无需新增同步。
+- **落后策略**：默认 `NEVER` 永远背压（读者不消化写者就不推进）；`set_drop_policy(DropPolicy::LAGGING, max_lag)` 允许写者越过落后达到阈值的读者继续推进，被越过的读者下次读取时重锚到最旧完整块并以 `was_dropped()` 报告。`lag_blocks()` 随时查询各读者距写者的落后块数（`dada_monitor` 的 LAG 列即此值）。
 
 ### 模块
 
@@ -54,10 +59,13 @@ cmake -S . -B build && cmake --build build -j
 可选特性：CUDA GPU 缓冲（自动探测 CUDAToolkit）、hwloc NUMA 绑定
 （`-DHAVE_HWLOC=ON`）、huge pages（`dada_db -u`，需预配 `vm.nr_hugepages`）。
 
-**注意（布局 v2 / ABI）**：`ipcsync_t` 现按缓存行（64B）重排——每个 reader 一条
-缓存行，写者计数与通知各自独立成行，消除多 reader 下的假共享。该布局与旧版本
-环**不兼容**：升级代码后必须 `dada_cleanup <key>` 清掉旧环再重建，混用会得到
-未定义行为。数据缓冲在 attach 后会尽力 `madvise(MADV_HUGEPAGE)`（透明大页，
+**注意（布局 v3 / ABI）**：`ipcsync_t` 按缓存行（64B）重排——每个 reader 一条
+缓存行，写者计数与通知各自独立成行，消除多 reader 下的假共享。行 0 是格式身份
+（`magic` + `layout_version`），由 `create()` 最后写入、`connect()` 最先校验：
+旧库或异格式段会得到明确报错（提示 `dada_cleanup`）而不是未定义行为。同步段尾部
+还跟有每 buffer 32 字节的元数据槽（`ipcbufmeta_t`：序号 + 两个 64 位自定义字段
++ flags），随数据块一同发布。该布局与旧版本环**不兼容**：升级代码后必须
+`dada_cleanup <key>` 清掉旧环再重建。数据缓冲在 attach 后会尽力 `madvise(MADV_HUGEPAGE)`（透明大页，
 需内核 `transparent_hugepage=madvise` 或 `always`；显式大页仍用 `dada_db -u`）。
 
 ### 快速上手
@@ -90,7 +98,8 @@ sudo sysctl -w kernel.shmmni=<需要的段数>
 
 ```
 同步段:  align_up(sizeof(ipcsync_t) + N, alignof(key_t)) + N*sizeof(key_t)
-         （CUDA 路径再加 N*sizeof(cudaIpcMemHandle_t)，对齐后接在 key 数组后）
+         + N*32（每 buffer 元数据槽 ipcbufmeta_t，对齐后接在最尾）
+         （CUDA 路径在 key 数组与元数据之间再加 N*sizeof(cudaIpcMemHandle_t)）
 数据段:  N 个，每段 B 字节
 头环:    同步段公式同上，但段数固定 8（JUESMBUF_XFERS，与 -n 无关），每段 = 头缓冲大小
 ```
@@ -166,6 +175,7 @@ python3 apps/dada_view.py -k dada          # 打开 http://127.0.0.1:8765/
 | `create() EEXIST` / `connect() 永远失败` | 崩溃遗留的孤儿 IPC 对象 → `./build/apps/dada_cleanup <key>` |
 | `shmget` ENOSPC / EINVAL | `kernel.shmmax`/`shmmni` 太小 → sysctl 调大 |
 | 中断后阻塞调用返回 None/-1 | 查 `interrupted`（Python）/`was_interrupted()`（C++），是中断不是错误 |
+| `connect(): key 0x... is not a compatible jue ring` | 环由旧布局库创建（magic/layout 不符）→ `dada_cleanup <key>` 后重建 |
 | CUDA 拷贝失败 | 现在会 fail-fast 报错（旧版静默丢弃，会导致数据损坏） |
 
 ### Python 快览
@@ -206,19 +216,59 @@ with v:
     v.close_block(0)
 ```
 
+随块元数据与落后策略（低层 `IpcBuf` 上也有同名 API）：
+
+```python
+# 写者：发布块前随块写入元数据（在 close_block 之前）
+mv = w.open_block()
+w.set_block_meta(seq=42, user0=timestamp_ns, flags=1)   # flags bit0 = 坏块标记
+w.close_block(len)
+
+# 读者：拿到块的同时读到元数据
+meta = r.get_block_meta()      # {'seq': 42, 'user0': ..., 'user1': 0, 'flags': 1} 或 None
+if r.was_dropped():            # 本块经过了落后-跳跃重锚（仅 LAGGING 策略下发生）
+    ...
+r.lag_blocks()                 # 距写者的落后块数
+
+# 写者侧开启落后策略（默认 NEVER = 永远背压）
+buf = jue.IpcBuf()
+buf.connect(0xdada)
+buf.lock_write()
+buf.set_drop_policy(jue.DropPolicy.LAGGING, max_lag_blocks=4)
+```
+
 流式接口 `jue.IpcIO` 同样支持 `with`：`__enter__` 按 `read_write_mode`分发到 `begin_writing`/`begin_reading`，`__exit__` 对应 `end_*`。`jue.StopFlag` + `block.set_interrupt(flag)` 可从信号处理器或别的线程打断本线程的阻塞调用。
 
-`jue.IpcBuf`/`jue.IpcIO`/`jue.DataBlock*` 上阻塞调用的失败合同：
+`jue.IpcBuf`/`jue.IpcIO`/`jue.DataBlock*` 上阻塞调用的失败契约：
 
 - C++：阻塞调用失败返回 `nullptr`/`-1`，`was_interrupted()` 区分中断；clients 层错误以 `std::runtime_error` 抛出（Python 侧表现为`RuntimeError`）。
 - Python：`lock_write/lock_read/zero_next_write` 等直接方法失败抛`ValueError`；clients 层失败抛 `RuntimeError`；EOD/中断不抛——返回`None` 并用 `.interrupted` 区分。
 
+### 安装（版本化交付 / find_package 集成）
+
+```bash
+cmake --install build --prefix /usr/local
+```
+
+安装内容：`lib/libjuebuffer.so.3`、`lib/libjueclients.so.3`（SONAME 版本化，
+开发符号链接 `.so` 同附）、`include/smbuf/*.h` 与 `include/clients/*.h`、
+`bin/dada_*` 工具，以及 CMake 包 `lib/cmake/jue/`。下游项目直接：
+
+```cmake
+find_package(jue 3.0 REQUIRED CONFIG)
+target_link_libraries(myapp PRIVATE jue::jueclients)   # 头文件包含路径自动就位
+```
+
 ### 回归测试
 
 ```bash
+ctest --test-dir build --output-on-failure # 全部注册测试
 ./build/test/test_ipcbuf_blocking          # C++ 阻塞语义回归
+./build/test/test_crash_safety             # 崩溃/损坏段/元数据/落后策略混沌测试
 python3 test/test_ipcbuf.py                # IpcBuf 写/观/读 roundtrip
 python3 test/test_dadablock.py             # DataBlock 三角色 roundtrip
+python3 test/test_stopflag.py              # 可中断阻塞
+python3 test/test_multixfer.py             # 多 transfer
 ```
 
 ### License
