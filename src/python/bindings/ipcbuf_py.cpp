@@ -57,6 +57,28 @@ void bind_ipcbuf(py::module_& m)
           R"pbdoc(Return a human-readable name for a :class:`State` value.)pbdoc");
 
     // ====================================================================
+    // DropPolicy enum
+    // ====================================================================
+    py::enum_<IpcBuf::DropPolicy>(m, "DropPolicy", R"pbdoc(
+        Writer behaviour when a READING reader falls behind.
+
+        .. list-table::
+           :header-rows: 1
+
+           * - Value
+             - Description
+           * - NEVER
+             - Backpressure: the writer blocks until the reader clears
+               (default; the historic contract)
+           * - LAGGING
+             - Reclaim slots from readers lagging past the threshold; they
+               skip data and detect it via was_dropped()
+    )pbdoc")
+        .value("NEVER", IpcBuf::DropPolicy::NEVER)
+        .value("LAGGING", IpcBuf::DropPolicy::LAGGING)
+        .export_values();
+
+    // ====================================================================
     // IpcBuf
     // ====================================================================
     py::class_<IpcBuf>(m, "IpcBuf", R"pbdoc(
@@ -522,5 +544,89 @@ void bind_ipcbuf(py::module_& m)
         .def_property_readonly("write_byte_xfer", &IpcBuf::get_write_byte_xfer)
         .def_property_readonly("write_count_xfer", &IpcBuf::get_write_count_xfer)
         .def_property_readonly("read_sem_count", &IpcBuf::get_read_sem_count)
-        .def_property_readonly("write_sem_count", &IpcBuf::get_write_sem_count);
+        .def_property_readonly("write_sem_count", &IpcBuf::get_write_sem_count)
+
+        // ---- per-buffer metadata (layout v3) ----------------------------
+        .def(
+            "set_block_meta",
+            [](IpcBuf& b,
+               uint64_t seq,
+               uint64_t user0,
+               uint64_t user1,
+               uint32_t flags) {
+                if (b.set_block_meta(seq, user0, user1, flags) < 0)
+                    throw py::value_error("could not set block metadata "
+                                          "(must be called as the writer, between "
+                                          "get_next_write and mark_filled)");
+            },
+            py::arg("seq"),
+            py::arg("user0") = 0,
+            py::arg("user1") = 0,
+            py::arg("flags") = 0,
+            R"pbdoc(
+                Attach writer-defined metadata to the buffer currently being
+                written (the one the next :meth:`mark_filled` will publish).
+                Call between get_next_write and mark_filled.
+
+                Args:
+                    seq: writer-assigned block sequence number.
+                    user0, user1: writer-defined payload (e.g. timestamp,
+                        drop count).
+                    flags: JUESMBUF_META_* flags (1 = bad/filler block).
+            )pbdoc")
+        .def(
+            "get_block_meta",
+            [](IpcBuf& b) -> py::object {
+                const ipcbufmeta_t* m = b.get_block_meta();
+                if (!m)
+                    return py::none();
+                py::dict d;
+                d["seq"] = m->seq;
+                d["user0"] = m->user[0];
+                d["user1"] = m->user[1];
+                d["flags"] = m->flags;
+                return d;
+            },
+            R"pbdoc(
+                Metadata of the block most recently returned by
+                :meth:`get_next_read` / :meth:`get_next_readable`.
+
+                Returns:
+                    dict with keys ``seq``, ``user0``, ``user1``, ``flags``, or
+                    ``None`` when no block has been handed over yet.
+            )pbdoc")
+        .def(
+            "lag_blocks",
+            &IpcBuf::lag_blocks,
+            py::arg("iread"),
+            R"pbdoc(
+                Distance between reader *iread* and the writer's next slot
+                (``w_buf_next - r_buf``). A keeping-up reader sits in
+                ``[1, nbufs)``; lag >= nbufs means the ring has wrapped onto
+                this reader.
+            )pbdoc")
+        .def(
+            "set_drop_policy",
+            [](IpcBuf& b, IpcBuf::DropPolicy policy, uint64_t max_lag_blocks) {
+                b.set_drop_policy(policy, max_lag_blocks);
+            },
+            py::arg("policy"),
+            py::arg("max_lag_blocks") = 0,
+            R"pbdoc(
+                Choose the writer's behaviour when a READING reader falls behind.
+
+                Args:
+                    policy: :class:`jue.DropPolicy` (``NEVER`` or ``LAGGING``).
+                    max_lag_blocks: Drop readers whose lag reaches this many
+                        blocks. 0 (default) = one full ring (the wrap point).
+            )pbdoc")
+        .def_property_readonly(
+            "was_dropped",
+            &IpcBuf::was_dropped,
+            R"pbdoc(
+                ``True`` when the most recent get_next_read re-anchored this
+                reader at the oldest intact block because the writer lapped
+                it (drop policy reclaimed its slots): the skipped blocks are
+                gone. Reset at the start of every blocking call.
+            )pbdoc");
 }

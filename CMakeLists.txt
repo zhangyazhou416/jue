@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.17)
 
-project(jue LANGUAGES C CXX)
+project(jue VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -25,3 +25,25 @@ enable_testing()
 add_subdirectory(src)
 add_subdirectory(apps)
 add_subdirectory(test)
+# ---- install rules: versioned shared libs, headers, CMake package ----
+include(CMakePackageConfigHelpers)
+
+install(DIRECTORY include/ DESTINATION include)
+
+install(EXPORT jueTargets
+    NAMESPACE jue::
+    FILE jueTargets.cmake
+    DESTINATION lib/cmake/jue)
+
+configure_package_config_file(
+    cmake/jueConfig.cmake.in
+    jueConfig.cmake
+    INSTALL_DESTINATION lib/cmake/jue)
+write_basic_package_version_file(
+    jueConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/jueConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/jueConfigVersion.cmake
+    DESTINATION lib/cmake/jue)

@@ -7,10 +7,14 @@
    This struct resides in System V shared memory and MUST remain a
    C-compatible POD type for cross-process binary compatibility.
 
-   Layout v2 (cache-line discipline). shm segments attach page-aligned,
+   Layout v3 (cache-line discipline). shm segments attach page-aligned,
    so a member's offset determines its cache line. All per-block hot
    state leads the struct:
 
+     - line 0: format identity. magic + layout_version are validated by
+       every connect() before any other field is trusted, so a library
+       built for a different layout fails with a clear error instead of
+       reading misaligned garbage.
      - one ipcreader_t line per reader slot: everything reader i touches
        once per block (.full ticket from the writer, .clear ticket back
        to the writer, ring position). Different readers never share a
@@ -22,8 +26,19 @@
    The trailing cold fields (identity, geometry, SOD/EOD descriptors)
    are touched only at connect/disconnect/SOD/EOD.
 
-   LAYOUT VERSION 2: incompatible with rings created by v1 libraries —
-   destroy and recreate them (dada_db -d, or dada_cleanup).
+   The sync shm segment continues after this struct with, in order: the
+   per-buffer occupancy counters (nbufs bytes), the per-buffer shm keys
+   (nbufs key_t, key_t-aligned), the CUDA IPC handles (CUDA builds), and
+   the per-buffer metadata array (nbufs ipcbufmeta_t, 8-byte aligned).
+   The metadata slots travel with the data: the writer fills the slot
+   for the block it is filling BEFORE mark_filled publishes it, and a
+   reader reads it only after consuming that block's full ticket — the
+   SEQ_CST ticket RMWs on both sides order the plain stores/loads, so
+   metadata and data become visible together.
+
+   LAYOUT VERSION 3: incompatible with rings created by older libraries —
+   destroy and recreate them (dada_db -d, or dada_cleanup). connect()
+   now enforces this instead of silently misreading the segment.
 
    ************************************************************************ */
 
@@ -39,6 +54,26 @@ extern "C" {
 #define JUESMBUF_READERS 8 /* maximum number of readers */
 
 #define JUESMBUF_CACHELINE 64 /* matches x86-64; only wastes shm if larger */
+
+/* Format identity stored at offset 0 of ipcsync_t and validated by every
+   connect(): magic names the format family, layout_version is bumped on
+   any change to ipcsync_t or to the per-buffer arrays that follow it. */
+#define JUESMBUF_MAGIC 0x4A554531 /* "JUE1" little-endian */
+#define JUESMBUF_LAYOUT_VERSION 3
+
+/* Per-buffer metadata flags (ipcbufmeta_t.flags) */
+#define JUESMBUF_META_BAD 0x1u /* writer flagged this block as bad/filler */
+
+/* Writer-defined metadata that travels with each buffer. Written by the
+   writer while it owns the block (before mark_filled publishes it) and
+   read by readers/viewers after get_next_read hands the block over —
+   see the layout comment above for the ordering guarantees. */
+typedef struct {
+    uint64_t seq;     /* writer-assigned block sequence number */
+    uint64_t user[2]; /* writer-defined payload (timestamp, drops, ...) */
+    uint32_t flags;   /* JUESMBUF_META_* */
+    uint32_t _pad;
+} ipcbufmeta_t;
 
 /* Semaphore indices for connection semaphore array */
 #define JUESMBUF_CONN_NSEM 2 /* total number of connection semaphores */
@@ -71,7 +106,14 @@ typedef struct {
 } ipcreader_t;
 
 typedef struct {
-    /* ---- hot: per-reader lines (offset 0, so each is exactly one line) */
+    /* ---- hot: format identity (offset 0; validated by connect() before
+       any other field is trusted). Written last by create(), so a
+       connector attaching mid-create sees zero and fails cleanly. */
+    uint32_t magic;
+    uint32_t layout_version;
+    char pad_ident[JUESMBUF_CACHELINE - 2 * sizeof(uint32_t)];
+
+    /* ---- hot: per-reader lines, one cache line each */
     ipcreader_t reader[JUESMBUF_READERS];
 
     /* ---- hot: writer -> viewer notification, own line.
@@ -117,7 +159,13 @@ typedef struct {
 
 JUE_STATIC_ASSERT(sizeof(ipcreader_t) == JUESMBUF_CACHELINE,
                   "ipcreader_t must occupy exactly one cache line");
-JUE_STATIC_ASSERT(offsetof(ipcsync_t, w_notify) == JUESMBUF_READERS * JUESMBUF_CACHELINE,
+JUE_STATIC_ASSERT(sizeof(ipcbufmeta_t) == 32,
+                  "ipcbufmeta_t must be exactly 32 bytes");
+
+JUE_STATIC_ASSERT(offsetof(ipcsync_t, reader) == JUESMBUF_CACHELINE,
+                  "identity line must sit directly before the reader lines");
+JUE_STATIC_ASSERT(offsetof(ipcsync_t, w_notify) ==
+                      (1 + JUESMBUF_READERS) * JUESMBUF_CACHELINE,
                   "reader lines must sit directly before w_notify");
 JUE_STATIC_ASSERT(offsetof(ipcsync_t, w_buf_next) ==
                       offsetof(ipcsync_t, w_notify) + JUESMBUF_CACHELINE,

@@ -12,3 +12,6 @@ target_link_libraries(dada_header juebuffer)
 
 add_executable(dada_speed dada_speed.cpp)
 target_link_libraries(dada_speed jueclients)
+
+install(TARGETS dada_db dada_monitor dada_cleanup dada_header dada_speed
+        RUNTIME DESTINATION bin)

@@ -198,11 +198,12 @@ static bool reader_connected(int semid)
 /* Take one "buffer cleared" ticket from reader `semid', abandoning the
    wait if that reader disconnects (or crashes) while we are parked, or
    if the interrupt flag is raised. `r_state' (when given) lets us bail
-   out on a reader that is attached but cannot clear this transfer at
-   all: a pre-SOD reader (state READER) only joins at the next transfer
-   boundary, and an RSTOP reader has already finished — neither will
-   ever post a ticket for the slots we are holding. Returns true when
-   the ticket was taken. */
+   out on a reader that will never post a ticket for the slots we are
+   holding: an RSTOP reader has already finished its stream. A reader in
+   state READER (locked, before its first get_next_read) still parks us —
+   its first read joins the writer's current stream and consumes
+   immediately, so backpressure holds and the join window cannot overrun
+   the ring under it. Returns true when the ticket was taken. */
 static bool
 take_clear_ticket(int* clear_count,
                   int semid,
@@ -232,8 +233,9 @@ take_clear_ticket(int* clear_count,
         if (!reader_connected(semid))
             return false; /* reader is gone — stop waiting on it */
 
-        if (r_state && *r_state != static_cast<int>(jue::State::READING))
-            return false; /* attached but unable to clear this transfer */
+        if (r_state && *r_state != static_cast<int>(jue::State::READING) &&
+            *r_state != static_cast<int>(jue::State::READER))
+            return false; /* attached but will never clear again (RSTOP) */
 
         if (spins < spin_limit) {
             cpu_relax();
@@ -352,6 +354,10 @@ void IpcBuf::move_from(IpcBuf&& other) noexcept
     viewbuf_ = other.viewbuf_;
     soclock_buf_ = other.soclock_buf_;
     interrupted_ = other.interrupted_;
+    dropped_ = other.dropped_;
+    last_read_buf_ = other.last_read_buf_;
+    drop_policy_ = other.drop_policy_;
+    drop_max_lag_ = other.drop_max_lag_;
     sync_ = other.sync_;
     syncid_ = other.syncid_;
     semid_connect_ = other.semid_connect_;
@@ -362,6 +368,7 @@ void IpcBuf::move_from(IpcBuf&& other) noexcept
     shm_addr_ = std::move(other.shm_addr_);
     count_ = other.count_;
     shmkey_ = other.shmkey_;
+    meta_ = other.meta_;
 #ifdef HAVE_CUDA
     cuda_handles_ = other.cuda_handles_;
 #endif
@@ -373,11 +380,16 @@ void IpcBuf::move_from(IpcBuf&& other) noexcept
     other.viewbuf_ = 0;
     other.soclock_buf_ = 0;
     other.interrupted_ = false;
+    other.dropped_ = false;
+    other.last_read_buf_ = 0;
+    other.drop_policy_ = DropPolicy::NEVER;
+    other.drop_max_lag_ = 0;
     other.sync_ = nullptr;
     other.syncid_ = -1;
     other.semid_connect_ = -1;
     other.count_ = nullptr;
     other.shmkey_ = nullptr;
+    other.meta_ = nullptr;
 #ifdef HAVE_CUDA
     other.cuda_handles_ = nullptr;
 #endif
@@ -391,20 +403,24 @@ int IpcBuf::sync_get(key_t key, uint64_t nbufs, int flag)
 {
     /* Lay out the sync segment: ipcsync_t, then per-buffer occupancy
        counters, then per-buffer shm keys — and, on the CUDA path, one
-       cudaIpcMemHandle_t slot per buffer. The count_ region is a byte
-       array; the shmkey_ region starts at the next multiple of
-       alignof(key_t), so non-multiple-of-4 nbufs no longer produce
-       misaligned key_t access (previously the byte array flowed straight
-       into the key_t array). The exact same computation must be used by
-       the creating and the connecting process. */
+       cudaIpcMemHandle_t slot per buffer — then the per-buffer metadata
+       slots (layout v3). The count_ region is a byte array; the shmkey_
+       region starts at the next multiple of alignof(key_t), so non-
+       multiple-of-4 nbufs no longer produce misaligned key_t access
+       (previously the byte array flowed straight into the key_t array),
+       and the meta array is 8-byte aligned after everything else. The
+       exact same computation must be used by the creating and the
+       connecting process. */
     size_t off_shmkey = align_up(sizeof(ipcsync_t) + nbufs, alignof(key_t));
 #ifdef HAVE_CUDA
     size_t off_cuda =
         align_up(off_shmkey + nbufs * sizeof(key_t), alignof(cudaIpcMemHandle_t));
-    size_t required = off_cuda + nbufs * sizeof(cudaIpcMemHandle_t);
+    size_t off_meta =
+        align_up(off_cuda + nbufs * sizeof(cudaIpcMemHandle_t), alignof(ipcbufmeta_t));
 #else
-    size_t required = off_shmkey + nbufs * sizeof(key_t);
+    size_t off_meta = align_up(off_shmkey + nbufs * sizeof(key_t), alignof(ipcbufmeta_t));
 #endif
+    size_t required = off_meta + nbufs * sizeof(ipcbufmeta_t);
 
     sync_ = static_cast<ipcsync_t*>(ipc_alloc(key, required, flag, &syncid_));
     if (sync_ == nullptr) {
@@ -431,6 +447,13 @@ int IpcBuf::sync_get(key_t key, uint64_t nbufs, int flag)
     cuda_handles_ = reinterpret_cast<cudaIpcMemHandle_t*>(
         align_up(reinterpret_cast<size_t>(shmkey_ + nbufs),
                  alignof(cudaIpcMemHandle_t)));
+    // meta_ follows the CUDA handles, 8-byte aligned
+    meta_ = reinterpret_cast<ipcbufmeta_t*>(align_up(
+        reinterpret_cast<size_t>(cuda_handles_ + nbufs), alignof(ipcbufmeta_t)));
+#else
+    // meta_ follows the shm keys, 8-byte aligned
+    meta_ = reinterpret_cast<ipcbufmeta_t*>(align_up(
+        reinterpret_cast<size_t>(shmkey_ + nbufs), alignof(ipcbufmeta_t)));
 #endif
 
 #ifdef _DEBUG
@@ -552,6 +575,25 @@ int IpcBuf::create(key_t key,
     int flag = IPCUTIL_PERM | IPC_CREAT | IPC_EXCL | shm_flags;
     int retval = 0;
 
+    /* Validate before allocating anything: num_readers is used to index
+       semkey_data[JUESMBUF_READERS] downstream, so anything above the
+       array bound (or zero) must be rejected here, not tripped over in
+       buf_get. */
+    if (nbufs == 0) {
+        fprintf(stderr, "ipcbuf_create: nbufs must be >= 1\n");
+        return -1;
+    }
+    if (bufsz == 0) {
+        fprintf(stderr, "ipcbuf_create: bufsz must be > 0\n");
+        return -1;
+    }
+    if (num_readers == 0 || num_readers > JUESMBUF_READERS) {
+        fprintf(stderr,
+                "ipcbuf_create: num_readers must be in [1, %d]\n",
+                JUESMBUF_READERS);
+        return -1;
+    }
+
 #ifdef _DEBUG
     fprintf(stderr,
             "ipcbuf_create: key=%d nbufs=%ld bufsz=%ld n_readers=%d\n",
@@ -616,6 +658,12 @@ int IpcBuf::create(key_t key,
         sync_->reader[iread].r_state = static_cast<int>(State::DISCONNECTED);
         sync_->reader[iread].clear = 0;
     }
+
+    /* Format identity goes in last: a connector that attaches mid-create
+       sees magic 0 on an otherwise zeroed segment and fails cleanly
+       instead of trusting half-initialised geometry. */
+    sync_->layout_version = JUESMBUF_LAYOUT_VERSION;
+    sync_->magic = JUESMBUF_MAGIC;
 
     buffer_ = {};
     viewbuf_ = 0;
@@ -699,6 +747,30 @@ int IpcBuf::connect(key_t key)
         return -1;
     }
 
+    /* Layout check BEFORE anything else touches the segment: a ring
+       created by an older library has a different binary layout, and
+       trusting its fields would be undefined behaviour. The identity is
+       written last by create(), so magic 0 means "not a jue ring" or
+       "create still in progress". */
+    if (sync_->magic != JUESMBUF_MAGIC ||
+        sync_->layout_version != JUESMBUF_LAYOUT_VERSION) {
+        fprintf(stderr,
+                "ipcbuf_connect: key 0x%x is not a compatible jue ring "
+                "(magic=0x%x, layout v%u; need magic=0x%x, layout v%d) — "
+                "destroy and recreate it (dada_cleanup)\n",
+                key,
+                sync_->magic,
+                sync_->layout_version,
+                JUESMBUF_MAGIC,
+                JUESMBUF_LAYOUT_VERSION);
+        shmdt(sync_);
+        sync_ = nullptr;
+        count_ = nullptr;
+        shmkey_ = nullptr;
+        meta_ = nullptr;
+        return -1;
+    }
+
 #ifdef _DEBUG
     fprintf(stderr,
             "ipcbuf_connect: key=0x%x nbufs=%ld bufsz=%ld\n",
@@ -767,6 +839,7 @@ int IpcBuf::disconnect()
         perror("ipcbuf_disconnect: shmdt(sync)");
 
     sync_ = nullptr;
+    meta_ = nullptr;
 
     state_ = State::DISCONNECTED;
     iread_ = -1;
@@ -832,6 +905,7 @@ void IpcBuf::teardown_resources()
     syncid_ = -1;
     count_ = nullptr;
     shmkey_ = nullptr;
+    meta_ = nullptr;
 #ifdef HAVE_CUDA
     cuda_handles_ = nullptr;
 #endif
@@ -1355,10 +1429,20 @@ bool IpcBuf::wait_for_clear(uint64_t ibuf)
            stranded ticket immediately, and parks only while the reader
            is actually connected (empty counter + gone reader returns
            false at once). */
+        /* With DropPolicy::LAGGING, a reader whose lag has reached the
+           threshold is skipped for this slot: it cannot clear before the
+           ring wraps onto it, so parking on its ticket would only stall
+           the pipeline. The reader notices the skip on its next
+           get_next_read (re-anchor + was_dropped()). */
         for (uint64_t iread = 0; iread < sync_->n_readers; ++iread) {
             int semid = semid_data_[iread];
             if (reader_connected(semid))
                 saw_connected = true;
+            if (drop_policy_ == DropPolicy::LAGGING) {
+                uint64_t max_lag = drop_max_lag_ ? drop_max_lag_ : sync_->nbufs;
+                if (lag_blocks(static_cast<int>(iread)) >= max_lag)
+                    continue;
+            }
             if (take_clear_ticket(&sync_->reader[iread].clear,
                                   semid,
                                   interrupt_,
@@ -1382,11 +1466,11 @@ bool IpcBuf::wait_for_clear(uint64_t ibuf)
         } else {
             /* Readers are attached but none can clear this slot: they
                either vanished while we waited (crash or unlock) or are
-               connected-but-not-reading (pre-SOD readers only join at
-               the next transfer boundary). The transfer's only real
-               consumers are gone either way — reclaim the slot rather
-               than stall the whole pipeline behind a reader that can
-               never answer. */
+               attached-but-finished (RSTOP — the stream they were
+               consuming has ended). The transfer's only real consumers
+               are gone either way — reclaim the slot rather than stall
+               the whole pipeline behind a reader that can never
+               answer. */
             count_[ibuf]--;
         }
     }
@@ -1653,6 +1737,11 @@ int IpcBuf::hard_reset()
     for (uint64_t ibuf = 0; ibuf < sync_->nbufs; ++ibuf)
         count_[ibuf] = 0;
 
+    /* And the per-buffer metadata slots: a stale seq/flags from before
+       the reset would present pre-reset data to the next reader. */
+    if (meta_)
+        memset(meta_, 0, sync_->nbufs * sizeof(ipcbufmeta_t));
+
     for (uint64_t iread = 0; iread < JUESMBUF_READERS; ++iread) {
         __atomic_store_n(&sync_->reader[iread].full, 0, __ATOMIC_SEQ_CST);
         __atomic_store_n(&sync_->reader[iread].clear, 0, __ATOMIC_SEQ_CST);
@@ -1905,6 +1994,7 @@ char* IpcBuf::get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
     unsigned iread = static_cast<unsigned>(id->get_iread());
 
     id->interrupted_ = false;
+    id->dropped_ = false;
 
     if (id->eod())
         return nullptr;
@@ -2024,6 +2114,25 @@ char* IpcBuf::get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
                 return nullptr;
             }
         }
+        /* Drop-policy / reclaim awareness: if the writer lapped this
+           reader, the ticket just consumed belongs to a block whose slot
+           now holds different data. Re-anchor at the oldest intact block
+           (same clamp as a mid-stream join), re-base the backlog level
+           the same way, and flag it so the caller can account for the
+           skipped blocks. With the default DropPolicy::NEVER the writer
+           blocks instead, so this cannot fire. */
+        uint64_t oldest_intact = 0;
+        if (id->get_sync_ptr()->w_buf_curr > id->get_sync_ptr()->nbufs)
+            oldest_intact = id->get_sync_ptr()->w_buf_curr - id->get_sync_ptr()->nbufs;
+        if (id->get_sync_ptr()->reader[iread].r_buf < oldest_intact) {
+            id->get_sync_ptr()->reader[iread].r_buf = oldest_intact;
+            __atomic_store_n(
+                &id->get_sync_ptr()->reader[iread].full,
+                static_cast<int>(id->get_sync_ptr()->w_buf_curr - oldest_intact - 1),
+                __ATOMIC_SEQ_CST);
+            id->dropped_ = true;
+        }
+
         ibuf_val = id->get_sync_ptr()->reader[iread].r_buf;
 
     } else {
@@ -2116,6 +2225,7 @@ char* IpcBuf::get_next_read_work(IpcBuf* id, uint64_t* bytes, int flag)
 #endif
     }
     ibuf_val %= id->get_sync_ptr()->nbufs;
+    id->last_read_buf_ = ibuf_val;
 
     if (bytes) {
         if (id->get_sync_ptr()->eod[id->get_xfer()] &&
@@ -2233,6 +2343,7 @@ char* IpcBuf::get_next_readable(uint64_t* bytes, char* interrupt)
 
     state_ = State::VIEWING;
     ibuf_val = viewbuf_ % sync_->nbufs;
+    last_read_buf_ = ibuf_val;
 
     // Compute the number of bytes available
     if (bytes) {
@@ -2316,8 +2427,55 @@ int IpcBuf::mark_cleared()
 }
 
 /* ====================================================================
-   Reader: tell_read
+   Per-buffer metadata (layout v3)
    ==================================================================== */
+
+int IpcBuf::set_block_meta(uint64_t seq, uint64_t user0, uint64_t user1, uint32_t flags)
+{
+    if (!is_writer()) {
+        fprintf(stderr, "ipcbuf_set_block_meta: process is not writer\n");
+        return -1;
+    }
+    if (!meta_) {
+        fprintf(stderr, "ipcbuf_set_block_meta: no metadata area\n");
+        return -1;
+    }
+
+    /* The block being filled is w_buf_curr (w_buf_next is one ahead);
+       mark_filled publishes this same index, so a slot written here
+       becomes visible to readers exactly when the data does. */
+    ipcbufmeta_t* m = &meta_[sync_->w_buf_curr % sync_->nbufs];
+    m->seq = seq;
+    m->user[0] = user0;
+    m->user[1] = user1;
+    m->flags = flags;
+    return 0;
+}
+
+const ipcbufmeta_t* IpcBuf::get_block_meta() const
+{
+    if (!meta_ || !sync_)
+        return nullptr;
+    return &meta_[last_read_buf_ % sync_->nbufs];
+}
+
+void IpcBuf::set_drop_policy(DropPolicy policy, uint64_t max_lag_blocks)
+{
+    drop_policy_ = policy;
+    drop_max_lag_ = max_lag_blocks;
+}
+
+uint64_t IpcBuf::lag_blocks(int iread) const
+{
+    if (!sync_)
+        return 0;
+    if (iread < 0)
+        iread = iread_;
+    if (iread < 0 || iread >= static_cast<int>(sync_->n_readers))
+        return 0;
+    uint64_t r_buf = sync_->reader[iread].r_buf;
+    return (sync_->w_buf_next > r_buf) ? (sync_->w_buf_next - r_buf) : 0;
+}
 
 int64_t IpcBuf::tell_read() const
 {

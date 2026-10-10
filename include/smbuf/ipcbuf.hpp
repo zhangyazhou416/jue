@@ -242,6 +242,62 @@ public:
     uint64_t get_viewbuf() const { return viewbuf_; }
     void set_viewbuf(uint64_t v) { viewbuf_ = v; }
 
+    /* ---- Per-buffer metadata (layout v3) ---- */
+
+    /*! Attach writer-defined metadata to the buffer currently being
+     *  written (the one the next mark_filled will publish). Call between
+     *  get_next_write/open_block and mark_filled/close_block. The slot is
+     *  written before the block's full tickets are issued, so readers see
+     *  the metadata together with the data (see ipcsync.h for ordering).
+     *  Requires the writer role; returns -1 otherwise. */
+    int set_block_meta(uint64_t seq,
+                       uint64_t user0 = 0,
+                       uint64_t user1 = 0,
+                       uint32_t flags = 0);
+
+    /*! Metadata of the block most recently returned by get_next_read /
+     *  get_next_readable (reader and viewer paths). Returns nullptr when
+     *  no block has been handed over yet. The pointer is valid until the
+     *  next blocking read call — copy it if you keep it. */
+    const ipcbufmeta_t* get_block_meta() const;
+
+    /* ---- Writer drop policy ---- */
+
+    /*! What the writer does when a READING reader falls behind. */
+    enum class DropPolicy : int {
+        NEVER = 0,   /* backpressure: block until the reader clears (default) */
+        LAGGING = 1, /* reclaim slots from readers whose lag has reached
+                        the threshold; they skip data and detect it via
+                        was_dropped() on their next get_next_read */
+    };
+
+    /*! Choose the writer's behaviour when a READING reader falls behind.
+     *  NEVER (default): block until the reader clears — backpressure, the
+     *  historic contract. LAGGING: stop waiting on readers whose lag
+     *  (w_buf_next - r_buf) has reached max_lag_blocks — their slots are
+     *  reclaimed and the reader skips data, detecting it via was_dropped().
+     *  max_lag_blocks == 0 means "one full ring" (the wrap point). */
+    void set_drop_policy(DropPolicy policy, uint64_t max_lag_blocks = 0);
+
+    /*! The configured drop policy (default NEVER) */
+    DropPolicy get_drop_policy() const { return drop_policy_; }
+
+    /*! The configured lag threshold (0 = automatic: nbufs) */
+    uint64_t get_drop_max_lag() const { return drop_max_lag_; }
+
+    /*! Distance between reader `iread` and the writer's next slot:
+     *  w_buf_next - r_buf. A keeping-up reader sits in [1, nbufs); a lag
+     *  of >= nbufs means the ring has wrapped onto this reader. Writers
+     *  and monitors use it per reader slot; a reader can pass its own
+     *  index (or -1 for its assigned slot). */
+    uint64_t lag_blocks(int iread) const;
+
+    /*! True when the most recent get_next_read re-anchored this reader
+     *  because the writer lapped it (drop policy reclaimed its slots, or
+     *  a transfer-boundary reclaim skipped it): the blocks in between are
+     *  gone. Reset at the start of every blocking call, like interrupted_. */
+    bool was_dropped() const { return dropped_; }
+
     /* ---- Interruptible blocking ---- */
 
     /*! Register an async-signal-safe stop flag (e.g. set to 1 by a SIGINT
@@ -296,6 +352,26 @@ protected:
     /* Set when a registered interrupt flag aborted the most recent
        blocking call; cleared at the start of every blocking call. */
     bool interrupted_ = false;
+
+    /* Set when the most recent get_next_read re-anchored this reader at
+       the oldest intact block because the writer had lapped it (drop
+       policy or reclaim): the blocks in between were skipped. Cleared at
+       the start of every blocking call. */
+    bool dropped_ = false;
+
+    /* Per-buffer metadata slots in shm (layout v3). The writer stores the
+       metadata for the block it is filling here; readers read the slot of
+       the block last handed over by get_next_read / get_next_readable. */
+    ipcbufmeta_t* meta_ = nullptr;
+
+    /* Global block number (pre-modulo) of the block most recently handed
+       over by get_next_read / get_next_readable; indexes meta_. */
+    uint64_t last_read_buf_ = 0;
+
+    /* Writer-side behaviour when a READING reader falls behind (default
+       NEVER = backpressure). drop_max_lag_ == 0 resolves to nbufs. */
+    DropPolicy drop_policy_ = DropPolicy::NEVER;
+    uint64_t drop_max_lag_ = 0;
 
     /* ---- Member data ---- */
 

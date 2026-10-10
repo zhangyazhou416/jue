@@ -354,6 +354,27 @@ void bind_datablock(py::module_& m)
                 readers.  Returns 0 on success, -1 on error.
             )pbdoc")
         .def(
+            "set_block_meta",
+            [](DataBlockWrite& db,
+               uint64_t seq,
+               uint64_t user0,
+               uint64_t user1,
+               uint32_t flags) {
+                py::gil_scoped_release release;
+                if (db.set_block_meta(seq, user0, user1, flags) < 0)
+                    throw py::value_error(
+                        "could not set block metadata (must be called with a "
+                        "block open, before close_block)");
+            },
+            py::arg("seq"),
+            py::arg("user0") = 0,
+            py::arg("user1") = 0,
+            py::arg("flags") = 0,
+            R"pbdoc(
+                Attach writer-defined metadata to the open block; published
+                together with the data when :meth:`close_block` is called.
+            )pbdoc")
+        .def(
             "update_block",
             [](DataBlockWrite& db, uint64_t bytes) -> int64_t {
                 py::gil_scoped_release release;
@@ -557,6 +578,44 @@ void bind_datablock(py::module_& m)
                                &DataBlockRead::get_buf_bytes,
                                "Number of valid bytes in the most recently opened block.")
 
+        // ---- per-buffer metadata / drop awareness ----------------------
+        .def(
+            "get_block_meta",
+            [](DataBlockRead& db) -> py::object {
+                uint64_t seq = 0, user0 = 0, user1 = 0;
+                uint32_t flags = 0;
+                if (!db.get_block_meta(&seq, &user0, &user1, &flags))
+                    return py::none();
+                py::dict d;
+                d["seq"] = seq;
+                d["user0"] = user0;
+                d["user1"] = user1;
+                d["flags"] = flags;
+                return d;
+            },
+            R"pbdoc(
+                Metadata of the current block (valid after open_block()).
+
+                Returns:
+                    dict with keys ``seq``, ``user0``, ``user1``, ``flags``, or
+                    ``None`` when no block has been handed over yet.
+            )pbdoc")
+        .def_property_readonly(
+            "was_dropped",
+            &DataBlockRead::was_dropped,
+            R"pbdoc(
+                ``True`` when the most recent open_block() re-anchored this
+                reader at the oldest intact block — the writer lapped it
+                (drop policy) and the skipped blocks are gone.
+            )pbdoc")
+        .def(
+            "lag_blocks",
+            &DataBlockRead::lag_blocks,
+            R"pbdoc(
+                This reader's distance to the writer (``w_buf_next - r_buf``).
+                A keeping-up reader sits in ``[1, nbufs)``.
+            )pbdoc")
+
         // ---- context manager: lock() on enter, unlock() on exit --------
         .def(
             "__enter__",
@@ -747,6 +806,35 @@ void bind_datablock(py::module_& m)
             R"pbdoc(
                 No-op for a viewer (buffer slots are not recycled); provided
                 for interface parity.  Always returns 0.
+            )pbdoc")
+        .def(
+            "get_block_meta",
+            [](DataBlockView& db) -> py::object {
+                uint64_t seq = 0, user0 = 0, user1 = 0;
+                uint32_t flags = 0;
+                if (!db.get_block_meta(&seq, &user0, &user1, &flags))
+                    return py::none();
+                py::dict d;
+                d["seq"] = seq;
+                d["user0"] = user0;
+                d["user1"] = user1;
+                d["flags"] = flags;
+                return d;
+            },
+            R"pbdoc(
+                Metadata of the block most recently handed over by
+                :meth:`open_block` (valid until the next one).
+
+                Returns:
+                    dict with keys ``seq``, ``user0``, ``user1``, ``flags``, or
+                    ``None`` when none yet.
+            )pbdoc")
+        .def(
+            "lag_blocks",
+            &DataBlockView::lag_blocks,
+            R"pbdoc(
+                Distance to the writer: max lag over all configured reader
+                slots (the viewer follows the most-behind reader).
             )pbdoc")
 
         // ---- context manager: lock() on enter, unlock() on exit --------

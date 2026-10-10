@@ -98,6 +98,35 @@ void* DataBlockView::open_block()
     return curr_buf;
 }
 
+bool DataBlockView::get_block_meta(uint64_t* seq, uint64_t* user0, uint64_t* user1, uint32_t* out_flags) const
+{
+    const ipcbufmeta_t* m = data_block->get_block_meta();
+    if (!m)
+        return false;
+    if (seq)
+        *seq = m->seq;
+    if (user0)
+        *user0 = m->user[0];
+    if (user1)
+        *user1 = m->user[1];
+    if (out_flags)
+        *out_flags = m->flags;
+    return true;
+}
+
+uint64_t DataBlockView::lag_blocks() const
+{
+    /* The viewer follows the most-behind reader (min r_buf), so its lag
+       is the max over all configured reader slots. */
+    uint64_t lag = 0;
+    for (unsigned i = 0; i < data_block->get_nreaders(); ++i) {
+        uint64_t l = data_block->lag_blocks(static_cast<int>(i));
+        if (l > lag)
+            lag = l;
+    }
+    return lag;
+}
+
 ssize_t DataBlockView::close_block(uint64_t bytes)
 {
     if (!connected)

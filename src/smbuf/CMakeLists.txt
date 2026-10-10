@@ -14,4 +14,10 @@ if(CUDAToolkit_FOUND)
     target_link_libraries(juebuffer PRIVATE CUDA::cudart)
 endif()
 
-install(TARGETS juebuffer LIBRARY DESTINATION lib)
+install(TARGETS juebuffer EXPORT jueTargets LIBRARY DESTINATION lib)
+set_target_properties(juebuffer PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR})
+target_include_directories(juebuffer PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)

@@ -151,6 +151,30 @@ void* DataBlockRead::open_block()
     return curr_buf;
 }
 
+bool DataBlockRead::get_block_meta(uint64_t* seq, uint64_t* user0, uint64_t* user1, uint32_t* flags) const
+{
+    const ipcbufmeta_t* m = data_block->get_block_meta();
+    if (!m)
+        return false;
+    if (seq)
+        *seq = m->seq;
+    if (user0)
+        *user0 = m->user[0];
+    if (user1)
+        *user1 = m->user[1];
+    if (flags)
+        *flags = m->flags;
+    return true;
+}
+
+bool DataBlockRead::was_dropped() const { return data_block->was_dropped(); }
+
+uint64_t DataBlockRead::lag_blocks() const
+{
+    int iread = data_block->get_iread();
+    return iread >= 0 ? data_block->lag_blocks(iread) : 0;
+}
+
 uint64_t DataBlockRead::get_buf_bytes() { return curr_buf_bytes; }
 
 ssize_t DataBlockRead::close_block(uint64_t nbytes)

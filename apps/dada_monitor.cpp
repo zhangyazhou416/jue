@@ -21,16 +21,17 @@ void usage()
 void signal_handler(int signalValue);
 volatile sig_atomic_t quit = 0;
 
-/* one block of counters is 24 columns wide, matching print_block below */
-#define MONITOR_COLUMNS "FRE FUL CLR    W    R  "
+/* one block of counters is 28 columns wide, matching print_block below */
+#define MONITOR_COLUMNS "FRE FUL CLR LAG    W    R  "
 
 /* reprint the table header after this many updates */
 #define MONITOR_HEADER_EVERY 10
 
-/* print one block of counters: free, full, clear, written, read */
+/* print one block of counters: free, full, clear, lag, written, read */
 static void print_block(uint64_t nbufs,
                         uint64_t full_bufs,
                         uint64_t clear_bufs,
+                        uint64_t lag,
                         uint64_t written,
                         uint64_t read)
 {
@@ -38,10 +39,12 @@ static void print_block(uint64_t nbufs,
        previous writer generation; clamp so free cannot underflow */
     uint64_t free_bufs = (full_bufs < nbufs) ? nbufs - full_bufs : 0;
     fprintf(stderr,
-            "%3" PRIu64 " %3" PRIu64 " %3" PRIu64 " %5" PRIu64 " %5" PRIu64 " ",
+            "%3" PRIu64 " %3" PRIu64 " %3" PRIu64 " %3" PRIu64 " %5" PRIu64
+            " %5" PRIu64 " ",
             free_bufs,
             full_bufs,
             clear_bufs,
+            lag,
             written,
             read);
 }
@@ -49,21 +52,21 @@ static void print_block(uint64_t nbufs,
 /* print the block titles and the column header line */
 static void print_header(unsigned nreader)
 {
-    fprintf(stderr, "\n%-24s", "HEADER");
+    fprintf(stderr, "\n%-28s", "HEADER");
     if (nreader == 1)
-        fprintf(stderr, "%-24s\n", "DATA");
+        fprintf(stderr, "%-28s\n", "DATA");
     else {
         char label[32];
         for (unsigned iread = 0; iread < nreader; iread++) {
             snprintf(label, sizeof(label), "DATA%u", iread);
-            fprintf(stderr, "%-24s", label);
+            fprintf(stderr, "%-28s", label);
         }
         fprintf(stderr, "\n");
     }
 
-    fprintf(stderr, "%-24s", MONITOR_COLUMNS);
+    fprintf(stderr, "%-28s", MONITOR_COLUMNS);
     for (unsigned iread = 0; iread < nreader; iread++)
-        fprintf(stderr, "%-24s", MONITOR_COLUMNS);
+        fprintf(stderr, "%-28s", MONITOR_COLUMNS);
     fprintf(stderr, "\n");
 }
 
@@ -142,6 +145,7 @@ int main(int argc, char** argv)
         print_block(hdr_nbufs,
                     header_block.get_nfull(),
                     header_block.get_nclear(),
+                    0,
                     header_block.get_write_count(),
                     header_block.get_read_count());
 
@@ -149,6 +153,7 @@ int main(int argc, char** argv)
             print_block(data_nbufs,
                         data_block.get_nfull_iread(iread),
                         data_block.get_nclear_iread(iread),
+                        data_block.lag_blocks(iread),
                         data_block.get_write_count(),
                         data_block.get_read_count_iread(iread));
 

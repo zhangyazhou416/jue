@@ -33,6 +33,13 @@ public:
 
     void* open_block();
 
+    /*! Attach writer-defined metadata to the open block; published
+        together with the data when close_block() is called. */
+    int set_block_meta(uint64_t seq,
+                       uint64_t user0 = 0,
+                       uint64_t user1 = 0,
+                       uint32_t flags = 0);
+
     ssize_t close_block(uint64_t bytes);
 
     ssize_t update_block(uint64_t bytes);

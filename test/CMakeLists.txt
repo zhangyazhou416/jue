@@ -12,3 +12,8 @@ target_link_libraries(test_read PRIVATE jueclients)
 add_executable(test_ipcbuf_blocking test_ipcbuf_blocking.cpp)
 target_link_libraries(test_ipcbuf_blocking PRIVATE juebuffer)
 add_test(NAME ipcbuf_blocking COMMAND test_ipcbuf_blocking)
+
+# Crash-safety / corruption / drop-policy regression tests.
+add_executable(test_crash_safety test_crash_safety.cpp)
+target_link_libraries(test_crash_safety PRIVATE juebuffer)
+add_test(NAME crash_safety COMMAND test_crash_safety)

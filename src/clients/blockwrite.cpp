@@ -227,6 +227,22 @@ void* DataBlockWrite::open_block()
     return curr_buf;
 }
 
+int DataBlockWrite::set_block_meta(uint64_t seq, uint64_t user0, uint64_t user1, uint32_t flags)
+{
+    if (!connected)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::set_block_meta() not connected to data block");
+
+    if (!locked)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::set_block_meta() not locked as writer");
+
+    if (!block_open)
+        throw std::runtime_error(
+            "jue::DataBlockWrite::set_block_meta() no block is open");
+    return data_block->set_block_meta(seq, user0, user1, flags);
+}
+
 ssize_t DataBlockWrite::close_block(uint64_t bytes)
 {
     if (!connected)
