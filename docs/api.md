@@ -26,7 +26,7 @@
 | `READER` / `READING` / `RSTOP` | 持读者锁（等 SOD）/ 正在读 / 到 EOD |
 | `VIEWING` / `VSTOP` | 观测中 / 观测到 EOD |
 
-`state_name(State)` 返回可读名称。
+`state_name(State)` 返回可读名称。完整状态转移图见 [tutorial.md](tutorial.md) §6.1。
 
 ### `jue::IpcBuf::DropPolicy`（Python `jue.DropPolicy`）
 

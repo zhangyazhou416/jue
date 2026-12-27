@@ -344,6 +344,71 @@ finally:
 
 ## 6. 生命周期与清理
 
+### 6.1 客户端状态机
+
+每个客户端进程本地维护一个 `State`（枚举见 [api.md](api.md)），每次转移都会镜像到共享内存的
+`w_state` / `reader[i].r_state`，所以 `dada_monitor` 能看到每个进程的实时角色。
+`connect()` 成功后所有客户端统一落在 **VIEWER**（旁观位），再锁定进具体角色。
+
+**写客户端（单写者）**
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    DISCONNECTED --> VIEWER: connect()
+    VIEWER --> WCHANGE: lock_write() 且 w_state==DISCONNECTED（环空闲）
+    VIEWER --> WRITING: lock_write() 接管在途流
+    WCHANGE --> WRITING: get_next_write() 内部 enable_sod()
+    WCHANGE --> WRITER: disable_sod() 或 mark_filled() EOD 收尾
+    WRITING --> WRITING: mark_filled(满块) 发布并唤醒读者
+    WRITING --> WCHANGE: enable_eod() 宣布流将结束
+    WRITING --> WRITER: mark_filled(尾块) 等全部读者 EODACK
+    WRITER --> WRITING: enable_sod() 下一条流
+    WRITER --> WRITER: mark_filled() 流间挂起块
+    WRITER --> VIEWER: unlock_write()
+    WCHANGE --> VIEWER: unlock_write()
+    WRITING --> VIEWER: unlock_write()
+    VIEWER --> DISCONNECTED: disconnect()/destroy()
+```
+
+**读客户端（多读者，互不阻塞）**
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    DISCONNECTED --> VIEWER: connect()
+    VIEWER --> READER: lock_read() 占一个读者槽
+    READER --> READING: get_next_read() 首张票（SOD 重锚 + SODACK）
+    READING --> READING: get_next_read() / mark_cleared() 正常消费
+    READING --> RSTOP: mark_cleared() 消费到 e_buf（发 EODACK）
+    READING --> RSTOP: get_next_read() 发现 EOD 已消费完
+    READER --> VIEWER: unlock_read()
+    READING --> VIEWER: unlock_read()
+    RSTOP --> VIEWER: unlock_read()
+    VIEWER --> DISCONNECTED: disconnect()/destroy()
+```
+
+要点：
+
+- **写锁唯一，读槽有限，viewer 自由**：`lock_write()` 抢唯一的写信号量（`SEM_UNDO`
+  保证写者崩溃后自动释放）；读者抢 `n_readers` 个槽之一；viewer 不占槽、不消耗。
+- **WRITER = 持锁但流间空闲**：写操作的合法性检查（`is_writer()`）同时覆盖
+  `WRITER` / `WCHANGE` / `WRITING` 三态；下一条流从 `start()`（→`enable_sod()`）重新进入
+  `WRITING`。
+- **WCHANGE 是流边界**：`enable_eod()` 宣布本流将结束；随后 `mark_filled()` 的尾块走 EOD
+  收尾，**阻塞等所有活动读者的 EODACK** 之后才落到 `WRITER`。
+- **READER→READING 只发生在首张票**：SOD 分支把 join 点钳到环内最旧完整块并回 `SODACK`；
+  此后 `get_next_read()` / `mark_cleared()` 在 `READING` 内自环。
+- **RSTOP / VSTOP = 读到流末尾但还挂着**（`eod()` 为真），`unlock_read()` /
+  `unlock_write()` 才真正释放槽位回到 `VIEWER`。
+- **阻塞不改变状态**：背压（`wait_for_clear`）、等票、等 EODACK 都发生在状态内部；
+  被中断只让本次调用返回空，`state` 原地不动。
+- 常见路径——写：`DISCONNECTED → VIEWER → WCHANGE → WRITING`（自环 N 块）
+  `→ WRITER → VIEWER`；读：`DISCONNECTED → VIEWER → READER → READING`（自环）
+  `→ RSTOP → VIEWER`。
+
+### 6.2 创建、销毁与恢复
+
 - **谁创建谁销毁**：`dada_db` / `IpcBuf::create` / `IpcBuf::destroy`（Python `buf.destroy()`）。正常退出走 `unlock → disconnect`；`destroy` 会删掉全部 shm 段与信号量。
 - **接入即校验**：`connect()` 先核对共享段的 `magic`/`layout_version`（布局 v3）。版本不匹配会得到明确报错——用 `dada_cleanup <key>` 清掉旧环再重建，不要硬连。
 - **崩溃恢复**：写者崩溃后读者会经 EOD/超时路径感知；读者崩溃由 `SEM_UNDO` 检出，不阻塞写者。进程被 `kill -9` 留下的孤儿 IPC 对象：
